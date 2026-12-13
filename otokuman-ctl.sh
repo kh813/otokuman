@@ -4,14 +4,43 @@
 # Go バイナリと同じ INSTALL_DIR 配下に専用 venv (INSTALL_DIR/venv) と rapidocr-onnxruntime を自動構築します。
 set -euo pipefail
 
-SCRIPT_VERSION="v0.0.25"
+SCRIPT_VERSION="v0.0.26"
 PY_STANDALONE_TAG="20261211"
 PY_STANDALONE_VER="3.12.16"
 PY_RELEASE_BASE="https://github.com/astral-sh/python-build-standalone/releases/download/${PY_STANDALONE_TAG}"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+resolve_script_dir() {
+  local src="$1"
+  while [ -L "$src" ]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    case "$src" in
+      /*) ;;
+      *) src="$dir/$src" ;;
+    esac
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+resolve_default_data_dir() {
+  if [ -n "${OTOKUMAN_DATA_DIR:-}" ]; then
+    printf '%s' "$OTOKUMAN_DATA_DIR"
+    return
+  fi
+  if [ -n "${XDG_DATA_HOME:-}" ]; then
+    printf '%s/otokuman' "$XDG_DATA_HOME"
+    return
+  fi
+  case "$(uname -s)" in
+    Darwin) printf '%s/Library/Application Support/otokuman' "$HOME" ;;
+    *)      printf '%s/.local/share/otokuman' "$HOME" ;;
+  esac
+}
+
+SCRIPT_DIR="$(resolve_script_dir "$0")"
 DEFAULT_INSTALL_DIR="${OTOKUMAN_INSTALL_DIR:-$SCRIPT_DIR}"
-DEFAULT_DATA_DIR="${OTOKUMAN_DATA_DIR:-$HOME/.otokuman}"
+DEFAULT_DATA_DIR="$(resolve_default_data_dir)"
 
 INSTALL_DIR="$DEFAULT_INSTALL_DIR"
 DATA_DIR="$DEFAULT_DATA_DIR"

@@ -59,3 +59,25 @@ func TestResolveAndEnsureDirs(t *testing.T) {
 		t.Fatalf("SafeJoinData = %q, want %q", okPath, want)
 	}
 }
+
+func TestDefaultInstallDirUsesExecutableDir(t *testing.T) {
+	t.Setenv(EnvInstallDir, "")
+	t.Setenv(EnvDataDir, t.TempDir())
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable failed: %v", err)
+	}
+	wantDir, err := filepath.Abs(filepath.Dir(exe))
+	if err != nil {
+		t.Fatalf("filepath.Abs failed: %v", err)
+	}
+
+	layout, err := Resolve()
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if layout.InstallDir != wantDir {
+		t.Fatalf("default InstallDir = %q, want executable dir %q", layout.InstallDir, wantDir)
+	}
+}

@@ -55,22 +55,15 @@ func Resolve() (Layout, error) {
 }
 
 func defaultInstallDir() (string, error) {
-	if runtime.GOOS == "windows" {
-		pf := os.Getenv("ProgramFiles")
-		if pf == "" {
-			pf = `C:\Program Files`
-		}
-		return filepath.Join(pf, AppName), nil
-	}
-	exe, err := os.Executable()
-	if err == nil && exe != "" {
+	// Unified across Windows, macOS, and Linux: default INSTALL_DIR is the directory
+	// containing the running executable (single deploy directory, no Program Files copy).
+	if exe, err := os.Executable(); err == nil && exe != "" {
 		return filepath.Dir(exe), nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
+	if runtime.GOOS == "windows" {
+		return `C:\otokuman`, nil
 	}
-	return filepath.Join(home, ".local", "bin", AppName), nil
+	return "/opt/" + AppName, nil
 }
 
 func defaultDataDir() (string, error) {

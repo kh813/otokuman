@@ -274,7 +274,12 @@ func (d *Daemon) ExecutePlan(ctx context.Context, planPath string) error {
 	}
 
 	if startErr == nil && healthErr == nil {
-		// Step 8a: Commit update and clear maintenance mode
+		// Step 8a: Commit update, sync control script in INSTALL_DIR, and clear maintenance mode
+		if newCtl, ok, ctlErr := ExtractControlScriptFromZip(plan.ZipPath, extractDir, d.goos); ctlErr == nil && ok {
+			dstCtl := filepath.Join(d.layout.InstallDir, ControlScriptName(d.goos))
+			_ = swapBinary(newCtl, dstCtl)
+		}
+
 		d.mu.Lock()
 		d.currentVer = plan.TargetVersion
 		d.mu.Unlock()

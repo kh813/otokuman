@@ -53,8 +53,8 @@ Invoke-Checked "updater.exe version" { & .\bin\updater.exe version }
 
 Write-Host "==> 7. PowerShell 5.1 comprehensive test suite on otokuman-ctl.ps1"
 if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
-    Invoke-Checked "PS 5.1 parse otokuman-ctl.ps1 & setup.Tests.ps1" {
-        powershell.exe -NoProfile -Command 'foreach ($f in @(".\otokuman-ctl.ps1", ".\scripts\setup.Tests.ps1")) { $errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs); if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error "${f}: $($_.Message)" }; exit 1 } }'
+    Invoke-Checked "PS 5.1 parse otokuman-ctl.ps1, install.ps1 & setup.Tests.ps1" {
+        powershell.exe -NoProfile -Command 'foreach ($f in @(".\otokuman-ctl.ps1", ".\install.ps1", ".\scripts\setup.Tests.ps1")) { $errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs); if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error "${f}: $($_.Message)" }; exit 1 } }'
     }
     Invoke-Checked "setup.Tests.ps1 (PowerShell 5.1)" {
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.Tests.ps1 -BuiltWebappExe .\bin\otokuman.exe

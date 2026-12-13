@@ -41,6 +41,12 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		"Resolve-SetupArguments",
 		"Test-ServiceImagePathMatches",
 		"Get-ServiceBinaryPath",
+		"Get-ExeDirFromServicePath",
+		"Update-PathEntryList",
+		"Ensure-CliShimAndPath",
+		"Remove-CliShimAndPath",
+		"Assert-NoConflictingServiceInstallDir",
+		"Warn-IfLegacyProgramFilesExists",
 		"Get-PortListeners",
 		"Sync-UpdateStateAfterUpgrade",
 		"Ensure-DataDirectoriesAndACLs",
@@ -58,6 +64,7 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		"OLLAMA_MODELS",
 		"icacls $DataDir",
 		"icacls $InstallDir",
+		"Users:(OI)(CI)RX",
 		"otokuman.exe",
 		"updater.exe",
 		"既定により保持されました",
@@ -82,14 +89,20 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		}
 	}
 
-	// Ensure PowerShell scripts carry UTF-8 BOM so Windows PowerShell 5.1 never garbles Japanese strings
-	for _, psFile := range []string{"../otokuman-ctl.ps1", "setup.Tests.ps1", "verify.ps1"} {
+	// Ensure PowerShell scripts carry single UTF-8 BOM so Windows PowerShell 5.1 never garbles Japanese strings
+	for _, psFile := range []string{"../otokuman-ctl.ps1", "../install.ps1", "setup.Tests.ps1", "verify.ps1"} {
 		b, err := os.ReadFile(psFile)
 		if err != nil {
 			t.Fatalf("failed to read %s: %v", psFile, err)
 		}
 		if len(b) < 3 || b[0] != 0xEF || b[1] != 0xBB || b[2] != 0xBF {
 			t.Errorf("%s must start with UTF-8 BOM for Windows PowerShell 5.1 compatibility", psFile)
+		}
+		if len(b) >= 6 && b[3] == 0xEF && b[4] == 0xBB && b[5] == 0xBF {
+			t.Errorf("%s has duplicate UTF-8 BOM bytes", psFile)
+		}
+		if strings.Contains(string(b), ")?.") {
+			t.Errorf("%s contains PowerShell 7-only null-conditional syntax", psFile)
 		}
 	}
 }

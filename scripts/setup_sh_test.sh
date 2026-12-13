@@ -72,7 +72,18 @@ if [ ! -f "$SETUP_SH" ]; then
   fail "otokuman-ctl.sh が存在しません"
   exit 1
 fi
-bash -n "$SETUP_SH" && pass "bash -n 構文チェック" || fail "bash -n 構文エラー"
+bash -n "$SETUP_SH" && pass "otokuman-ctl.sh bash -n 構文チェック" || fail "otokuman-ctl.sh bash -n 構文エラー"
+
+INSTALL_SH="$REPO_ROOT/install.sh"
+if [ -f "$INSTALL_SH" ]; then
+  bash -n "$INSTALL_SH" && pass "install.sh bash -n 構文チェック" || fail "install.sh bash -n 構文エラー"
+  INST_HELP="$("$INSTALL_SH" --help 2>&1)"
+  assert_contains "$INST_HELP" "/opt/otokuman" "install.sh --help が既定 /opt/otokuman を案内すること"
+  INST_DRY="$("$INSTALL_SH" --dry-run --dir /opt/otokuman 2>&1)"
+  assert_contains "$INST_DRY" "/opt/otokuman" "install.sh --dry-run が /opt/otokuman への展開計画を表示すること"
+else
+  fail "install.sh が存在しません"
+fi
 
 echo ""
 echo "[1] 無効オプション・スペルミス・矛盾組み合わせの拒否テスト"
@@ -100,6 +111,17 @@ assert_contains "$VER_OUT" "otokuman-ctl.sh" "--version が otokuman-ctl.sh バ�
 
 STATUS_OUT="$("$SETUP_SH" --status --install-dir "$TMP_INSTALL" --data-dir "$TMP_DATA" 2>&1)"
 assert_contains "$STATUS_OUT" "INSTALL_DIR" "--status が環境情報を表示すること"
+
+# Verify symlink invocation resolves real INSTALL_DIR (e.g. /usr/local/bin/otokuman-ctl -> /opt/otokuman/otokuman-ctl.sh)
+SYM_TARGET_DIR="$TMP_ROOT/opt-otokuman"
+SYM_BIN_DIR="$TMP_ROOT/usr-local-bin"
+mkdir -p "$SYM_TARGET_DIR" "$SYM_BIN_DIR"
+cp "$SETUP_SH" "$SYM_TARGET_DIR/otokuman-ctl.sh"
+chmod +x "$SYM_TARGET_DIR/otokuman-ctl.sh"
+ln -s "$SYM_TARGET_DIR/otokuman-ctl.sh" "$SYM_BIN_DIR/otokuman-ctl"
+SYM_STATUS="$(OTOKUMAN_INSTALL_DIR="" "$SYM_BIN_DIR/otokuman-ctl" --status --data-dir "$TMP_DATA" 2>&1)"
+SYM_TARGET_REAL="$(cd -P "$SYM_TARGET_DIR" && pwd)"
+assert_contains "$SYM_STATUS" "INSTALL_DIR     : $SYM_TARGET_REAL" "シンボリックリンク経由の実行でも実体フォルダを INSTALL_DIR として解決すること"
 
 DRY_OUT="$("$SETUP_SH" --setup-rapidocr --skip-ollama --skip-service --dry-run --install-dir "$TMP_INSTALL" --data-dir "$TMP_DATA" 2>&1)"
 assert_contains "$DRY_OUT" "rapidocr-onnxruntime" "--setup-rapidocr --dry-run が RapidOCR 導入計画を表示すること"

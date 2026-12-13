@@ -41,7 +41,7 @@ param(
     [switch]$Version,
     [string]$OcrModel = "",
     [string]$TargetVersion = "",
-    [string]$InstallDir = "$env:ProgramFiles\otokuman",
+    [string]$InstallDir = "",
     [string]$DataDir = "$env:ProgramData\otokuman",
     [string]$ServiceAccount = "NT AUTHORITY\LocalService",
     [string]$OllamaModelsDir = "$env:ProgramData\otokuman-ollama-models",
@@ -58,13 +58,23 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.25"
+$ScriptVersion = "v0.0.26"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
 $OllamaTaskName = "otokuman-ollama-autostart"
 $FirewallRuleName = "otokuman-allow-lan-8080"
 $LegacyBlockFirewallRule = "otokuman-block-external-8080"
+
+# Unified single-deploy-directory default (matches macOS/Linux):
+# Default INSTALL_DIR is the directory containing this otokuman-ctl.ps1 script itself.
+if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+    if ($PSScriptRoot) {
+        $InstallDir = $PSScriptRoot
+    } else {
+        $InstallDir = "C:\otokuman"
+    }
+}
 
 function Show-SetupUsage {
     Write-Host ""
@@ -418,6 +428,174 @@ function Get-ServiceBinaryPath {
     return ""
 }
 
+function Get-ExeDirFromServicePath {
+    param([string]$ServicePathName)
+    if ([string]::IsNullOrWhiteSpace($ServicePathName)) {
+        return ""
+    }
+    $raw = $ServicePathName.Trim()
+    $actualExe = ""
+    if ($raw.StartsWith('"')) {
+        $endIdx = $raw.IndexOf('"', 1)
+        if ($endIdx -gt 1) {
+            $actualExe = $raw.Substring(1, $endIdx - 1)
+        }
+    } else {
+        if ($raw -match '^(.+?\.exe)(\s|$)') {
+            $actualExe = $Matches[1]
+        } else {
+            $actualExe = ($raw -split '\s+')[0]
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($actualExe)) {
+        return ""
+    }
+    try {
+        return [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($actualExe)).TrimEnd('\')
+    } catch {
+        return (Split-Path -Parent $actualExe).TrimEnd('\')
+    }
+}
+
+function Test-PathsEqual {
+    param([string]$PathA, [string]$PathB)
+    if ([string]::IsNullOrWhiteSpace($PathA) -or [string]::IsNullOrWhiteSpace($PathB)) {
+        return $false
+    }
+    try {
+        $a = [System.IO.Path]::GetFullPath($PathA).TrimEnd('\', '/')
+        $b = [System.IO.Path]::GetFullPath($PathB).TrimEnd('\', '/')
+        return $a.Equals($b, [System.StringComparison]::OrdinalIgnoreCase)
+    } catch {
+        return $PathA.TrimEnd('\', '/').Equals($PathB.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)
+    }
+}
+
+function Update-PathEntryList {
+    param(
+        [string]$CurrentPath,
+        [string]$Entry,
+        [ValidateSet('Add', 'Remove')]
+        [string]$Action = 'Add'
+    )
+    if ([string]::IsNullOrWhiteSpace($Entry)) {
+        return "$CurrentPath"
+    }
+    $normTarget = $Entry.Trim().TrimEnd('\', '/')
+    try { $normTarget = [System.IO.Path]::GetFullPath($normTarget).TrimEnd('\', '/') } catch {}
+
+    $parts = New-Object System.Collections.Generic.List[string]
+    $found = $false
+    if (-not [string]::IsNullOrWhiteSpace($CurrentPath)) {
+        foreach ($seg in ($CurrentPath -split ';')) {
+            $clean = $seg.Trim()
+            if ([string]::IsNullOrWhiteSpace($clean)) { continue }
+            $normSeg = $clean.TrimEnd('\', '/')
+            try { $normSeg = [System.IO.Path]::GetFullPath($normSeg).TrimEnd('\', '/') } catch {}
+            if ($normSeg.Equals($normTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $found = $true
+                if ($Action -eq 'Remove') {
+                    continue
+                }
+            }
+            $parts.Add($clean)
+        }
+    }
+    if ($Action -eq 'Add' -and (-not $found)) {
+        $parts.Add($normTarget)
+    }
+    return ($parts -join ';')
+}
+
+function Ensure-CliShimAndPath {
+    param([string]$TargetDir = $InstallDir)
+    if ([string]::IsNullOrWhiteSpace($TargetDir) -or (-not (Test-Path $TargetDir))) {
+        return
+    }
+    $cmdPath = Join-Path $TargetDir "otokuman-ctl.cmd"
+    $cmdContent = "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0otokuman-ctl.ps1`" %*`r`nexit /b %ERRORLEVEL%`r`n"
+    if ($PSCmdlet.ShouldProcess($cmdPath, "CLI ラッパー作成 (otokuman-ctl.cmd)")) {
+        [System.IO.File]::WriteAllText($cmdPath, $cmdContent, [System.Text.Encoding]::ASCII)
+    }
+    $curMachinePath = [System.Environment]::GetEnvironmentVariable("Path", [System.EnvironmentVariableTarget]::Machine)
+    $newMachinePath = Update-PathEntryList -CurrentPath $curMachinePath -Entry $TargetDir -Action Add
+    if ($newMachinePath -ne $curMachinePath) {
+        if ($PSCmdlet.ShouldProcess("Machine PATH (+ $TargetDir)", "システム PATH 登録")) {
+            [System.Environment]::SetEnvironmentVariable("Path", $newMachinePath, [System.EnvironmentVariableTarget]::Machine)
+            Write-SetupLog "INFO" "システム PATH に $TargetDir を登録しました（新しい PowerShell からどこでも 'otokuman-ctl --status' 等を実行できます）。"
+        }
+    }
+}
+
+function Remove-CliShimAndPath {
+    param([string]$TargetDir = $InstallDir)
+    $cmdPath = Join-Path $TargetDir "otokuman-ctl.cmd"
+    if (Test-Path $cmdPath) {
+        if ($PSCmdlet.ShouldProcess($cmdPath, "CLI ラッパー削除 (otokuman-ctl.cmd)")) {
+            Remove-Item -Path $cmdPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $curMachinePath = [System.Environment]::GetEnvironmentVariable("Path", [System.EnvironmentVariableTarget]::Machine)
+    $newMachinePath = Update-PathEntryList -CurrentPath $curMachinePath -Entry $TargetDir -Action Remove
+    if ($newMachinePath -ne $curMachinePath) {
+        if ($PSCmdlet.ShouldProcess("Machine PATH (- $TargetDir)", "システム PATH 解除")) {
+            [System.Environment]::SetEnvironmentVariable("Path", $newMachinePath, [System.EnvironmentVariableTarget]::Machine)
+        }
+    }
+}
+
+function Warn-IfLegacyProgramFilesExists {
+    if (-not $env:ProgramFiles) { return }
+    $legacyDir = Join-Path $env:ProgramFiles $AppName
+    if (Test-PathsEqual -PathA $legacyDir -PathB $InstallDir) { return }
+    $legacyExe = Join-Path $legacyDir "otokuman.exe"
+    if (Test-Path $legacyExe) {
+        Write-Host ""
+        Write-Host "【注意】旧インストール先 ($legacyDir) に otokuman.exe が残存しています。" -ForegroundColor Yellow
+        Write-Host "  混乱や古い版の誤実行を防ぐため、移行完了後に不要な $legacyDir フォルダを削除することを推奨します。" -ForegroundColor Yellow
+    }
+}
+
+function Warn-IfUserProfileInstallDir {
+    param([string]$TargetDir = $InstallDir)
+    if ([string]::IsNullOrWhiteSpace($TargetDir)) { return }
+    $norm = $TargetDir.TrimEnd('\', '/')
+    try { $norm = [System.IO.Path]::GetFullPath($norm).TrimEnd('\', '/') } catch {}
+    $riskyPrefixes = @()
+    if ($env:USERPROFILE) { $riskyPrefixes += $env:USERPROFILE }
+    if ($env:TEMP) { $riskyPrefixes += $env:TEMP }
+    foreach ($p in $riskyPrefixes) {
+        try {
+            $np = [System.IO.Path]::GetFullPath($p).TrimEnd('\', '/')
+            if ($norm.Equals($np, [System.StringComparison]::OrdinalIgnoreCase) -or $norm.StartsWith($np + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                Write-SetupLog "WARN" "配置先 ($TargetDir) がユーザープロファイルまたは一時フォルダ配下です。Windows サービス ($ServiceAccount) からアクセスできない場合があるため、C:\otokuman 等の共有可能なパスへの配置を推奨します。"
+                break
+            }
+        } catch {}
+    }
+}
+
+function Assert-NoConflictingServiceInstallDir {
+    $svcPath = Get-ServiceBinaryPath -SvcName $WebappServiceName
+    if ([string]::IsNullOrWhiteSpace($svcPath)) { return }
+    $svcDir = Get-ExeDirFromServicePath -ServicePathName $svcPath
+    if ([string]::IsNullOrWhiteSpace($svcDir)) { return }
+    if (-not (Test-PathsEqual -PathA $svcDir -PathB $InstallDir)) {
+        Write-Host ""
+        Write-Host "【エラー】すでに別フォルダ ($svcDir) で otokuman サービスが稼働・登録されています。" -ForegroundColor Red
+        Write-Host "  実行ファイルや管理スクリプトが複数箇所に増殖するのを防ぐため、現在のフォルダ ($InstallDir) での実行を中止しました。" -ForegroundColor Red
+        Write-Host ""
+        Write-Host "  ・既存の環境を更新・管理する場合:" -ForegroundColor Yellow
+        Write-Host "      cd `"$svcDir`"" -ForegroundColor Yellow
+        Write-Host "      .\otokuman-ctl.ps1 --upgrade" -ForegroundColor Yellow
+        Write-Host "  ・配置先を $InstallDir へ移行する場合（データは C:\ProgramData\otokuman に保持されます）:" -ForegroundColor Yellow
+        Write-Host "      1. まず旧環境でアンインストールを実行:  & `"$svcDir\otokuman-ctl.ps1`" --uninstall" -ForegroundColor Yellow
+        Write-Host "      2. その後、新しい配置先 ($InstallDir) で再セットアップを実行してください。" -ForegroundColor Yellow
+        Write-Host ""
+        exit 1
+    }
+}
+
 function Sync-UpdateStateAfterUpgrade {
     param([string]$StateFilePath, [string]$InstalledTag)
     if ([string]::IsNullOrWhiteSpace($StateFilePath) -or [string]::IsNullOrWhiteSpace($InstalledTag)) {
@@ -606,8 +784,8 @@ function Ensure-DataDirectoriesAndACLs {
     if ($PSCmdlet.ShouldProcess($DataDir, "DATA_DIR 最小権限 ACL 設定")) {
         icacls $DataDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)M" | Out-Null
     }
-    if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR 管理者専用書込 ACL 設定")) {
-        icacls $InstallDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" | Out-Null
+    if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR ACL 設定（管理者書込＋サービス・一般ユーザー読取実行）")) {
+        icacls $InstallDir /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" "Users:(OI)(CI)RX" | Out-Null
     }
 }
 
@@ -837,7 +1015,12 @@ function Show-OtokumanStatus {
     $binVer = Get-InstalledOtokumanVersion
     Write-Host ""
     Write-Host "---------------- otokuman サービス・稼働状況 (otokuman-ctl.ps1 $ScriptVersion) ----------------"
+    Write-Host "  デプロイ先 (INSTALL_DIR): $InstallDir"
     Write-Host "  導入済みバイナリ     : $binVer ($InstallDir\otokuman.exe)"
+    $svcDirCheck = Get-ExeDirFromServicePath -ServicePathName (Get-ServiceBinaryPath -SvcName $WebappServiceName)
+    if ($svcDirCheck -and (-not (Test-PathsEqual -PathA $svcDirCheck -PathB $InstallDir))) {
+        Write-Host "  【警告】登録済みサービスの実体 ($svcDirCheck) とこのフォルダ ($InstallDir) が一致していません！" -ForegroundColor Yellow
+    }
     foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
         if ($svcObj) {
@@ -879,6 +1062,7 @@ function Show-OtokumanStatus {
         Write-Host "  /readyz 応答         : 応答なし"
     }
     Write-Host "--------------------------------------------------------------------------------------"
+    Warn-IfLegacyProgramFilesExists
     Show-AccessURLs $CfgPath
 }
 
@@ -1466,11 +1650,11 @@ function Invoke-RapidOcrSetup {
     }
     Write-SetupLog "INFO" "rapidocr-onnxruntime 動作確認 OK"
 
-    # Recursively grant service account read/execute (/T) so LocalService can always execute python.exe & ONNX models
+    # Recursively grant service account & Users read/execute (/T) so LocalService can always execute python.exe & ONNX models
     foreach ($aclDir in @($pyDir, $venvDir)) {
         if (Test-Path $aclDir) {
             try {
-                icacls $aclDir /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" /T /Q | Out-Null
+                icacls $aclDir /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" "Users:(OI)(CI)RX" /T /Q | Out-Null
             } catch {}
         }
     }
@@ -1593,8 +1777,13 @@ if ($Help) {
 
 if ($Version) {
     $installedVer = Get-InstalledOtokumanVersion
-    Write-Host "otokuman-ctl.ps1 : $ScriptVersion"
+    Write-Host "otokuman-ctl.ps1 : $ScriptVersion ($InstallDir)"
     Write-Host "otokuman  : $installedVer ($InstallDir\otokuman.exe)"
+    $svcDirVer = Get-ExeDirFromServicePath -ServicePathName (Get-ServiceBinaryPath -SvcName $WebappServiceName)
+    if ($svcDirVer -and (-not (Test-PathsEqual -PathA $svcDirVer -PathB $InstallDir))) {
+        Write-Host "【警告】稼働中サービスの配置先は $svcDirVer です（現在のフォルダ $InstallDir とは異なります）。" -ForegroundColor Yellow
+    }
+    Warn-IfLegacyProgramFilesExists
     exit 0
 }
 
@@ -1654,6 +1843,7 @@ if (($Start -or $Restart) -and (-not $Upgrade) -and (-not $ForceUpgrade) -and (-
 #   --force-upgrade : バイナリ破損・サービス未起動/未登録/異常時でも強制置換・再登録して起動
 # ==============================================================================
 if ($Upgrade -or $ForceUpgrade) {
+    Assert-NoConflictingServiceInstallDir
     $isForce = [bool]$ForceUpgrade
     $modeLabel = if ($isForce) { "強制アップグレード (--force-upgrade)" } else { "通常アップグレード (--upgrade)" }
     $cfgPath = Join-Path $DataDir "config.yaml"
@@ -1783,41 +1973,18 @@ if ($Upgrade -or $ForceUpgrade) {
         }
         Write-SetupLog "INFO" "バイナリ置換 OK ($InstallDir\otokuman.exe -> $afterBinVer)"
 
-        # Also refresh binaries next to otokuman-ctl.ps1 (e.g. C:\Shared\otokuman) if different from InstallDir
-        $normInstallDir = $InstallDir.TrimEnd('\', '/').ToLowerInvariant()
-        if ($PSScriptRoot -and ($PSScriptRoot.TrimEnd('\', '/').ToLowerInvariant() -ne $normInstallDir)) {
-            foreach ($binName in @("otokuman.exe", "updater.exe")) {
-                $srcB = Join-Path $extractDir $binName
-                $dstB = Join-Path $PSScriptRoot $binName
-                if (Test-Path $dstB) {
-                    try {
-                        Copy-Item -Path $srcB -Destination $dstB -Force -ErrorAction Stop
-                        Write-SetupLog "INFO" "展開フォルダの $dstB も $tag に更新しました。"
-                    } catch {
-                        Write-SetupLog "WARN" "展開フォルダの $dstB の更新に失敗しました: $($_.Exception.Message)"
-                    }
-                }
-            }
-        }
-
-        # Update otokuman-ctl.ps1 (both current script path and INSTALL_DIR\otokuman-ctl.ps1) and config.yaml.example
+        # Update otokuman-ctl.ps1 in-place inside INSTALL_DIR (single deploy directory) and config.yaml.example
         $newCtl = Join-Path $extractDir "otokuman-ctl.ps1"
         if (Test-Path $newCtl) {
             $instCtl = Join-Path $InstallDir "otokuman-ctl.ps1"
-            if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
-                Copy-Item -Path $newCtl -Destination $PSCommandPath -Force
-                Write-SetupLog "INFO" "otokuman-ctl.ps1 ($PSCommandPath) も $tag 版へ更新しました。"
-            }
-            if (-not $PSCommandPath -or ($PSCommandPath.ToLowerInvariant() -ne $instCtl.ToLowerInvariant())) {
-                Copy-Item -Path $newCtl -Destination $instCtl -Force
-            }
+            Copy-Item -Path $newCtl -Destination $instCtl -Force
+            Write-SetupLog "INFO" "otokuman-ctl.ps1 ($instCtl) も $tag 版へ更新しました。"
         }
+        Ensure-CliShimAndPath -TargetDir $InstallDir
 
         $newExample = Join-Path $extractDir "config.yaml.example"
         if (Test-Path $newExample) {
-            if ($PSScriptRoot -and (Test-Path $PSScriptRoot)) {
-                Copy-Item -Path $newExample -Destination (Join-Path $PSScriptRoot "config.yaml.example") -Force
-            }
+            Copy-Item -Path $newExample -Destination (Join-Path $InstallDir "config.yaml.example") -Force
             if (Test-Path $DataDir) {
                 Copy-Item -Path $newExample -Destination (Join-Path $DataDir "config.yaml.example") -Force
             }
@@ -1988,16 +2155,17 @@ if ($Uninstall) {
             }
         }
 
-        # Remove INSTALL_DIR binaries
-        if (Test-Path $InstallDir) {
-            if (-not (Test-SafePathForPurge $InstallDir)) {
-                throw "INSTALL_DIR ($InstallDir) は安全な削除対象パスではありません。中止します。"
-            }
-            if ($PSCmdlet.ShouldProcess($InstallDir, "実行ファイルディレクトリ削除")) {
-                Remove-Item -Path $InstallDir -Recurse -Force
-                $completed += "実行ファイル削除: $InstallDir"
+        # Remove PATH entry, CLI wrapper (otokuman-ctl.cmd), and OTOKUMAN_INSTALL_DIR machine env var
+        Remove-CliShimAndPath -TargetDir $InstallDir
+        $curInstEnv = [System.Environment]::GetEnvironmentVariable("OTOKUMAN_INSTALL_DIR", [System.EnvironmentVariableTarget]::Machine)
+        if ($curInstEnv -and (Test-PathsEqual -PathA $curInstEnv -PathB $InstallDir)) {
+            if ($PSCmdlet.ShouldProcess("Machine Env OTOKUMAN_INSTALL_DIR", "環境変数削除")) {
+                [System.Environment]::SetEnvironmentVariable("OTOKUMAN_INSTALL_DIR", $null, [System.EnvironmentVariableTarget]::Machine)
+                $completed += "環境変数解除: OTOKUMAN_INSTALL_DIR"
             }
         }
+        $completed += "PATH / CLI ラッパー解除: $InstallDir"
+        Write-Host "デプロイ先フォルダ ($InstallDir) は安全のため保持されました（不要な場合は手動で削除できます）。"
 
         # Data handling: keep by default, delete ONLY on -PurgeData with verification & prompt
         if ($PurgeData) {
@@ -2037,6 +2205,8 @@ if ($Uninstall) {
 # ==============================================================================
 # INSTALL / REPAIR MODE (Idempotent; never overwrites DB / config / images)
 # ==============================================================================
+Assert-NoConflictingServiceInstallDir
+Warn-IfUserProfileInstallDir -TargetDir $InstallDir
 Ensure-DataDirectoriesAndACLs
 
 Write-SetupLog "INFO" "otokuman セットアップを開始します (otokuman-ctl.ps1=$ScriptVersion, INSTALL_DIR=$InstallDir, DATA_DIR=$DataDir)"
@@ -2110,20 +2280,13 @@ if (-not $SkipOllama -and $PSCmdlet.ShouldProcess($OllamaTaskName, "Ollama 常�
     }
 }
 
-# 5. Copy binaries (auto-detect unzipped release folder next to otokuman-ctl.ps1 if BinarySourceDir is omitted)
-if (-not $BinarySourceDir) {
-    if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "otokuman.exe"))) {
-        $BinarySourceDir = $PSScriptRoot
-    }
-}
-
+# 5. Prepare binaries in INSTALL_DIR (in-place by default; only copy when -BinarySourceDir is explicitly passed)
 $cfgPath = Join-Path $DataDir "config.yaml"
 $beforeVer = Get-InstalledOtokumanVersion
 if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
-    # Stop running services and any stray manual processes before replacing executables on Windows
     Stop-OtokumanRuntime -CfgPath $cfgPath
 
-    $sameInstallDir = ($BinarySourceDir.TrimEnd('\', '/').ToLowerInvariant() -eq $InstallDir.TrimEnd('\', '/').ToLowerInvariant())
+    $sameInstallDir = (Test-PathsEqual -PathA $BinarySourceDir -PathB $InstallDir)
     if (-not $sameInstallDir) {
         foreach ($bin in @("otokuman.exe", "updater.exe")) {
             $src = Join-Path $BinarySourceDir $bin
@@ -2134,30 +2297,32 @@ if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
                 }
             }
         }
-    }
-
-    if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
-        $dstCtl = Join-Path $InstallDir "otokuman-ctl.ps1"
-        if ($PSCommandPath.ToLowerInvariant() -ne $dstCtl.ToLowerInvariant()) {
-            if ($PSCmdlet.ShouldProcess($dstCtl, "管理スクリプト配置 (otokuman-ctl.ps1)")) {
-                Copy-Item -Path $PSCommandPath -Destination $dstCtl -Force
+        if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
+            $dstCtl = Join-Path $InstallDir "otokuman-ctl.ps1"
+            if (-not (Test-PathsEqual -PathA $PSCommandPath -PathB $dstCtl)) {
+                if ($PSCmdlet.ShouldProcess($dstCtl, "管理スクリプト配置 (otokuman-ctl.ps1)")) {
+                    Copy-Item -Path $PSCommandPath -Destination $dstCtl -Force
+                }
             }
         }
     }
-
-    # Copy config.yaml.example (and apply -ResetConfig BEFORE OCR model setup & check!)
     $srcExample = Join-Path $BinarySourceDir "config.yaml.example"
-    if (Test-Path $srcExample) {
-        if ($PSCmdlet.ShouldProcess((Join-Path $DataDir "config.yaml.example"), "config.yaml.example 配置")) {
-            Copy-Item -Path $srcExample -Destination (Join-Path $DataDir "config.yaml.example") -Force
-        }
-        if ($ResetConfig) {
-            Reset-ConfigFromExample -CfgPath $cfgPath -PreferredExamplePath $srcExample
-        }
+} else {
+    $srcExample = Join-Path $InstallDir "config.yaml.example"
+}
+
+if ($srcExample -and (Test-Path $srcExample)) {
+    if ($PSCmdlet.ShouldProcess((Join-Path $DataDir "config.yaml.example"), "config.yaml.example 配置")) {
+        Copy-Item -Path $srcExample -Destination (Join-Path $DataDir "config.yaml.example") -Force
+    }
+    if ($ResetConfig) {
+        Reset-ConfigFromExample -CfgPath $cfgPath -PreferredExamplePath $srcExample
     }
 } elseif ($ResetConfig) {
     Reset-ConfigFromExample -CfgPath $cfgPath
 }
+
+Ensure-CliShimAndPath -TargetDir $InstallDir
 
 # Allow inbound port 8080 from LocalSubnet (same LAN) only; remove any legacy block rule
 Set-LanFirewallRule
@@ -2197,6 +2362,7 @@ if ((Test-Path $webappExe) -and -not $WhatIfPreference) {
     Restart-OtokumanServices -CfgPath $cfgPath -ExpectedVersion $(if ($installedVer -match '^v\d+\.') { $installedVer } else { "" })
 
     [void](Show-VersionSummary -BeforeVersion $beforeVer -CfgPath $cfgPath -ExpectedVersion $(if ($installedVer -match '^v\d+\.') { $installedVer } else { "" }))
+    Warn-IfLegacyProgramFilesExists
     Show-AccessURLs $cfgPath
 }
 

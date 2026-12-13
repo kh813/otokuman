@@ -246,10 +246,7 @@ func (p *RapidOCRProvider) CheckReady(ctx context.Context) (bool, string) {
 }
 
 func ctlRapidOCRHint() string {
-	if runtime.GOOS == "windows" {
-		return `.\otokuman-ctl.ps1 --setup-rapidocr`
-	}
-	return `./otokuman-ctl.sh --setup-rapidocr`
+	return `otokuman-ctl --setup-rapidocr`
 }
 
 func (p *RapidOCRProvider) runCheck(ctx context.Context) (bool, string) {

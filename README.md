@@ -12,48 +12,62 @@
 
 ---
 
-## Windows 運用コマンド集（そのままコピペ可）
+## Windows 導入・運用コマンド集（そのままコピペ可）
 
-[GitHub Releases](https://github.com/kh813/otokuman/releases/latest) から `otokuman-win-x64.zip` をダウンロード・展開し、展開先フォルダ（`otokuman.exe` と `otokuman-ctl.ps1` が同じ直下にあります）で **管理者権限の PowerShell** を開いて実行してください（`--status` / `--version` / `--help` は一般権限でも実行できます）。
+### 1. 初回導入（ワンライナー・`Downloads` にゴミを残さず `C:\otokuman` へ直接デプロイ）
 
-### 1. 初回セットアップ / 修復
-
-新規導入・環境修復（既存データは保持・PC スペックに応じたおすすめ OCR モデルも自動導入）：
+**管理者権限の PowerShell** で実行します（一時フォルダで SHA-256 検証・`selftest` 通過後に `C:\otokuman` の 1 箇所だけへ展開し、システム `PATH` に `otokuman-ctl` を登録して一時ファイルを自動削除します。DB・設定・画像は `C:\ProgramData\otokuman` に分離保持されます）：
 
 ```powershell
-.\otokuman-ctl.ps1
+irm https://raw.githubusercontent.com/kh813/otokuman/main/install.ps1 | iex
+```
+
+配置先フォルダを最初から指定して導入したい場合（例: `C:\Shared\otokuman`）：
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kh813/otokuman/main/install.ps1))) -InstallDir C:\Shared\otokuman
+```
+
+> **v0.0.25 以前 (`C:\Program Files\otokuman`) からの移行**: 上記のワンライナーを実行すると旧配置先を自動検出し、`C:\ProgramData\otokuman` のデータをそのまま保持したまま `C:\otokuman`（または指定先）へ移行・旧フォルダ削除案内まで行います。RapidOCR をお使いの場合は移行後に `otokuman-ctl --setup-rapidocr` を再実行して `venv` を再作成してください。
+
+導入完了後は、**新しい PowerShell ウィンドウであればどのフォルダからでも** `otokuman-ctl` コマンドをそのまま実行できます（`--status` / `--version` / `--help` は一般権限でも実行可。デプロイ先フォルダ内で `.\otokuman-ctl.ps1` を直接実行することもできます）。
+
+環境修復（既存データは保持・サービス再確認）：
+
+```powershell
+otokuman-ctl
 ```
 
 変更を行わず実行内容だけ事前確認したい場合：
 
 ```powershell
-.\otokuman-ctl.ps1 -WhatIf
+otokuman-ctl -WhatIf
 ```
 
 ### 2. アップグレード
 
-通常アップグレード（サービスを一時停止 → 最新版バイナリへ入替 → サービス再起動。既存データは保持）：
+通常アップグレード（サービスを一時停止 → デプロイ先をそのまま最新版へインプレース入替 → サービス再起動。既存データは保持）：
 
 ```powershell
-.\otokuman-ctl.ps1 --upgrade
+otokuman-ctl --upgrade
 ```
 
 強制アップグレード＆復旧（バイナリ破損・欠損・サービス未起動/未登録/異常時でも強制的にバイナリを置き換え、サービスを再登録して起動）：
 
 ```powershell
-.\otokuman-ctl.ps1 --force-upgrade
+otokuman-ctl --force-upgrade
 ```
 
 設定ファイル (`config.yaml`) も最新の初期テンプレートで上書きしつつ強制アップグレード：
 
 ```powershell
-.\otokuman-ctl.ps1 --force-upgrade -ResetConfig
+otokuman-ctl --force-upgrade -ResetConfig
 ```
 
 バージョンを指定して強制アップグレード：
 
 ```powershell
-.\otokuman-ctl.ps1 --force-upgrade -TargetVersion v0.0.25
+otokuman-ctl --force-upgrade -TargetVersion v0.0.26
 ```
 
 ### 3. サービス管理（再起動・起動・停止・状態確認）
@@ -61,37 +75,37 @@
 サービス再起動（ポート占有中の手動起動プロセスも整理して再起動）：
 
 ```powershell
-.\otokuman-ctl.ps1 --restart
+otokuman-ctl --restart
 ```
 
 サービス起動：
 
 ```powershell
-.\otokuman-ctl.ps1 --start
+otokuman-ctl --start
 ```
 
 サービス停止（手動起動プロセスも含めて停止）：
 
 ```powershell
-.\otokuman-ctl.ps1 --stop
+otokuman-ctl --stop
 ```
 
 サービス稼働状態・稼働バージョン・OCR 状態・アクセス URL の確認（一般権限で実行可）：
 
 ```powershell
-.\otokuman-ctl.ps1 --status
+otokuman-ctl --status
 ```
 
 `otokuman-ctl.ps1` と導入済み `otokuman.exe` のバージョン確認（一般権限で実行可）：
 
 ```powershell
-.\otokuman-ctl.ps1 --version
+otokuman-ctl --version
 ```
 
 オプション一覧（ヘルプ）表示（一般権限で実行可）：
 
 ```powershell
-.\otokuman-ctl.ps1 --help
+otokuman-ctl --help
 ```
 
 ### 4. OCR（高速 Python RapidOCR + 軽量 Ollama テキスト分析）のセットアップ
@@ -99,25 +113,25 @@
 **おすすめ・高速ハイブリッド構成**: 画像の文字起こしは Python `rapidocr-onnxruntime`（約 50MB・1〜2 秒、Go バイナリと同階層の `venv` にポータブル Python で自動構築）で行い、文字起こしテキストから社名・金額・ポイント・有効期限・利用条件を軽量 Ollama テキストモデル（`qwen2.5:3b` 等・テキストのみなので 1〜3 秒）で分類します：
 
 ```powershell
-.\otokuman-ctl.ps1 --setup-rapidocr
+otokuman-ctl --setup-rapidocr
 ```
 
 Ollama を一切使わず RapidOCR + ルール解析だけで最速導入したい場合（約 50MB・数十秒で完了）：
 
 ```powershell
-.\otokuman-ctl.ps1 --setup-rapidocr -SkipOllama
+otokuman-ctl --setup-rapidocr -SkipOllama
 ```
 
 ハイブリッド分析用の軽量 Ollama モデルを指定して導入する場合（例: 超軽量 `qwen2.5:1.5b` 約 1.0GB）：
 
 ```powershell
-.\otokuman-ctl.ps1 --setup-rapidocr -OcrModel qwen2.5:1.5b
+otokuman-ctl --setup-rapidocr -OcrModel qwen2.5:1.5b
 ```
 
 Ollama の VLM モデル単体で画像読み取りを行う場合：
 
 ```powershell
-.\otokuman-ctl.ps1 --setup-ocr
+otokuman-ctl --setup-ocr
 ```
 
 ### 5. ヘルスチェック・手動バックアップ
@@ -125,57 +139,67 @@ Ollama の VLM モデル単体で画像読み取りを行う場合：
 設定・DB 整合性・OCR 疎通・権限の診断：
 
 ```powershell
-& "C:\Program Files\otokuman\otokuman.exe" check
+C:\otokuman\otokuman.exe check
 ```
 
 DB と画像セットの手動バックアップ実行：
 
 ```powershell
-& "C:\Program Files\otokuman\otokuman.exe" backup
+C:\otokuman\otokuman.exe backup
 ```
 
 ### 6. アンインストール
 
-アプリ専用サービスと実行ファイルのみ解除（`C:\ProgramData\otokuman` のデータおよび共有の Ollama / cloudflared は保持）：
+アプリ専用サービス・タスク・FW 規則・PATH 登録を解除（`C:\ProgramData\otokuman` のデータ、デプロイ先フォルダ、共有の Ollama / cloudflared は保持）：
 
 ```powershell
-.\otokuman-ctl.ps1 --uninstall
+otokuman-ctl --uninstall
 ```
 
 全データ（DB・画像・設定・バックアップ・ログ）も完全削除（安全パス検証と `DELETE` 確認プロンプトあり）：
 
 ```powershell
-.\otokuman-ctl.ps1 --uninstall -PurgeData
+otokuman-ctl --uninstall -PurgeData
 ```
 
 ---
 
-## macOS / Linux 運用コマンド集
+## macOS / Linux 導入・運用コマンド集
 
-`otokuman-mac-arm64.zip` または `otokuman-linux-x64.zip` を展開したフォルダ（`otokuman` と `otokuman-ctl.sh` が同じ直下にあります）で実行してください：
+ワンライナー導入（`/tmp` で SHA-256 検証・`selftest` 後に `/opt/otokuman` へ直接展開し、`/usr/local/bin/otokuman-ctl` シンボリックリンクを作成）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kh813/otokuman/main/install.sh | bash
+```
+
+配置先を変更したい場合（`sudo` 不要でホーム配下へ置く例）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kh813/otokuman/main/install.sh | bash -s -- --dir ~/otokuman
+```
 
 RapidOCR 環境の構築（既存 Python 3 を優先活用し、未導入時はポータブル Python を自動取得して同階層の `venv` に構築）：
 
 ```bash
-./otokuman-ctl.sh --setup-rapidocr
+otokuman-ctl --setup-rapidocr
 ```
 
 環境・導入状態の確認：
 
 ```bash
-./otokuman-ctl.sh --status
+otokuman-ctl --status
 ```
 
 バージョン確認：
 
 ```bash
-./otokuman-ctl.sh --version
+otokuman-ctl --version
 ```
 
 オプション一覧表示：
 
 ```bash
-./otokuman-ctl.sh --help
+otokuman-ctl --help
 ```
 
 ---
@@ -191,7 +215,7 @@ RapidOCR 環境の構築（既存 Python 3 を優先活用し、未導入時は�
 1. サービスを停止します：
 
 ```powershell
-.\otokuman-ctl.ps1 --stop
+otokuman-ctl --stop
 ```
 
 2. 退避のため現行の `C:\ProgramData\otokuman\app_data.db`（および `-wal` / `-shm`）と `C:\ProgramData\otokuman\uploads\images` を別フォルダへ退避します。
@@ -200,13 +224,13 @@ RapidOCR 環境の構築（既存 Python 3 を優先活用し、未導入時は�
 5. 残高整合性を検査します：
 
 ```powershell
-& "C:\Program Files\otokuman\otokuman.exe" check
+C:\otokuman\otokuman.exe check
 ```
 
 6. サービスを起動します：
 
 ```powershell
-.\otokuman-ctl.ps1 --start
+otokuman-ctl --start
 ```
 
 ## updater を使わない手動復旧手順
@@ -214,7 +238,7 @@ RapidOCR 環境の構築（既存 Python 3 を優先活用し、未導入時は�
 自動ロールバックでも復旧できない重大障害時は、まず強制アップグレードでの自動復旧をお試しください：
 
 ```powershell
-.\otokuman-ctl.ps1 --force-upgrade
+otokuman-ctl --force-upgrade
 ```
 
 旧版へ手動ロールバックする場合は以下の手順で復旧します：
@@ -222,17 +246,17 @@ RapidOCR 環境の構築（既存 Python 3 を優先活用し、未導入時は�
 1. サービスを停止します：
 
 ```powershell
-.\otokuman-ctl.ps1 --stop
+otokuman-ctl --stop
 ```
 
-2. `C:\ProgramData\otokuman\update\rollback\otokuman.exe.old`（または GitHub Releases から再取得・署名検証済みの旧版 `otokuman.exe`）を `C:\Program Files\otokuman\otokuman.exe` に配置します。
+2. `C:\ProgramData\otokuman\update\rollback\otokuman.exe.old`（または GitHub Releases から再取得・署名検証済みの旧版 `otokuman.exe`）を `C:\otokuman\otokuman.exe` に配置します。
 3. 必要に応じて上記の「バックアップからの復元手順」で更新前の DB・画像を復元します。
 4. `C:\ProgramData\otokuman\update_state.json` の `"maintenance": false` を確認（またはファイルを削除）します。
 5. 正常性を確認し、サービスを起動します：
 
 ```powershell
-& "C:\Program Files\otokuman\otokuman.exe" check
-.\otokuman-ctl.ps1 --start
+C:\otokuman\otokuman.exe check
+otokuman-ctl --start
 ```
 
 ---

@@ -666,3 +666,88 @@ func TestNightlyAutoApplySchedulerRules(t *testing.T) {
 		t.Fatalf("second call same day: got (%q, %v), want already_ran", out2, err)
 	}
 }
+
+func TestDaemonCommitSyncsControlScriptInInstallDir(t *testing.T) {
+	ctx := context.Background()
+	layout, cfg, _, _, bkMgr, fc := setupUpdateEnv(t)
+
+	ctlName := ControlScriptName(runtime.GOOS)
+	ctlPath := filepath.Join(layout.InstallDir, ctlName)
+	if err := os.WriteFile(ctlPath, []byte("# old control script v0.3.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	frs := newFakeReleaseServer(t, "v0.3.1", []byte("NEW-BIN-V0.3.1"), runtime.GOOS, runtime.GOARCH)
+	// Repack ZIP containing both the webapp binary and the updated control script
+	binName := "otokuman"
+	if runtime.GOOS == "windows" {
+		binName = "otokuman.exe"
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	wBin, err := zw.Create(binName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = wBin.Write([]byte("NEW-BIN-V0.3.1"))
+	wCtl, err := zw.Create(ctlName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCtl := "# updated control script v0.3.1\n"
+	_, _ = wCtl.Write([]byte(wantCtl))
+	_ = zw.Close()
+
+	zipB := buf.Bytes()
+	sum := sha256.Sum256(zipB)
+	chk := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), frs.assetName))
+	sig := SignChecksums(chk, frs.privKey)
+
+	stageDir := filepath.Join(layout.UpdateDir(), "stage-ctl-sync")
+	_ = os.MkdirAll(stageDir, 0o700)
+	zipPath := filepath.Join(stageDir, frs.assetName)
+	chkPath := filepath.Join(stageDir, "checksums.txt")
+	sigPath := filepath.Join(stageDir, "checksums.txt.sig")
+	_ = os.WriteFile(zipPath, zipB, 0o600)
+	_ = os.WriteFile(chkPath, chk, 0o600)
+	_ = os.WriteFile(sigPath, sig, 0o600)
+
+	bkRes, err := bkMgr.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planPath := filepath.Join(layout.UpdateDir(), "plan-ctl-sync.json")
+	_ = SavePlan(planPath, UpdatePlan{
+		TargetVersion: "v0.3.1",
+		FromVersion:   "v0.3.0",
+		AssetName:     frs.assetName,
+		ZipPath:       zipPath,
+		ChecksumsPath: chkPath,
+		SigPath:       sigPath,
+		BackupDir:     bkRes.Dir,
+		CreatedAt:     fc.NowRFC3339(),
+		Trigger:       "manual_ui",
+	})
+
+	svcCtrl := &fakeServiceController{}
+	client := NewReleaseClient(WithAPIBaseURLForTest(frs.srv.URL), WithRepoForTest("owner/otokuman"))
+	daemon := NewDaemon(layout, cfg, svcCtrl, client, fc, nil,
+		WithDaemonPublicKey(frs.pubKeyB64),
+		WithDaemonCurrentVer("v0.3.0"),
+		WithDaemonHealthChecker(func(context.Context) error { return nil }),
+		WithDaemonHealthPollInterval(10*time.Millisecond),
+		WithDaemonNotifier(func(context.Context, string) {}),
+	)
+
+	if err := daemon.ExecutePlan(ctx, planPath); err != nil {
+		t.Fatalf("ExecutePlan failed: %v", err)
+	}
+
+	gotCtl, err := os.ReadFile(ctlPath)
+	if err != nil {
+		t.Fatalf("failed to read updated control script: %v", err)
+	}
+	if string(gotCtl) != wantCtl {
+		t.Fatalf("control script = %q, want %q", string(gotCtl), wantCtl)
+	}
+}

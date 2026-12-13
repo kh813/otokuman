@@ -302,6 +302,7 @@ try {
     Assert-True (-not (Test-SafePathForPurge "C:\Users")) "Test-SafePathForPurge: C:\Users を拒否"
     Assert-True (-not (Test-SafePathForPurge "C:\Temp\some-other-app")) "Test-SafePathForPurge: otokuman を含まないパスを拒否"
     Assert-True (Test-SafePathForPurge "C:\ProgramData\otokuman") "Test-SafePathForPurge: C:\ProgramData\otokuman を許可"
+    Assert-True (Test-SafePathForPurge "C:\otokuman") "Test-SafePathForPurge: C:\otokuman を許可"
     Assert-True (Test-SafePathForPurge "C:\Program Files\otokuman") "Test-SafePathForPurge: C:\Program Files\otokuman を許可"
     Assert-True (Test-SafePathForPurge $tmpData) "Test-SafePathForPurge: 一時 data-otokuman パスを許可"
 
@@ -506,11 +507,25 @@ timezone: "Asia/Tokyo"
     Assert-Equal "v0.0.15" (Parse-OtokumanVersionString "otokuman v0.0.15 (commit: abc1234, built: 2026-12-13T00:00:00Z)") "Parse-OtokumanVersionString: 標準出力からバージョン抽出"
     Assert-Equal "(取得失敗)" (Parse-OtokumanVersionString "") "Parse-OtokumanVersionString: 空文字列を安全に扱う"
 
-    # Test-ServiceImagePathMatches
+    # Test-ServiceImagePathMatches & Get-ExeDirFromServicePath
     Assert-True (Test-ServiceImagePathMatches '"C:\Program Files\otokuman\otokuman.exe" serve' 'C:\Program Files\otokuman\otokuman.exe') "Test-ServiceImagePathMatches: 引用符付き正規パス一致"
     Assert-True (Test-ServiceImagePathMatches 'C:\Program Files\otokuman\otokuman.exe serve' 'C:\Program Files\otokuman\otokuman.exe') "Test-ServiceImagePathMatches: 引用符なし空白ありパス一致"
     Assert-True (-not (Test-ServiceImagePathMatches '"C:\Shared\otokuman\otokuman.exe" serve' 'C:\Program Files\otokuman\otokuman.exe')) "Test-ServiceImagePathMatches: 別フォルダ登録 (C:\Shared) の不一致を検出"
     Assert-True (-not (Test-ServiceImagePathMatches '' 'C:\Program Files\otokuman\otokuman.exe')) "Test-ServiceImagePathMatches: 空パスを不一致として検出"
+
+    Assert-Equal "C:\otokuman" (Get-ExeDirFromServicePath '"C:\otokuman\otokuman.exe" serve') "Get-ExeDirFromServicePath: C:\otokuman を抽出"
+    Assert-Equal "C:\Program Files\otokuman" (Get-ExeDirFromServicePath 'C:\Program Files\otokuman\otokuman.exe serve') "Get-ExeDirFromServicePath: 空白含むパスからディレクトリ抽出"
+    Assert-Equal "" (Get-ExeDirFromServicePath "") "Get-ExeDirFromServicePath: 空パスは空文字を返す"
+
+    # Test-PathsEqual & Update-PathEntryList
+    Assert-True (Test-PathsEqual "C:\otokuman\" "c:\OTOKUMAN") "Test-PathsEqual: 末尾スラッシュ・大文字小文字を吸収して一致"
+    Assert-True (-not (Test-PathsEqual "C:\otokuman" "C:\Program Files\otokuman")) "Test-PathsEqual: 異なるパスは不一致"
+    $pathAdded = Update-PathEntryList -CurrentPath "C:\Windows;C:\Tools" -Entry "C:\otokuman" -Action Add
+    Assert-Equal "C:\Windows;C:\Tools;C:\otokuman" $pathAdded "Update-PathEntryList: 未登録パスを末尾に追加"
+    $pathIdemp = Update-PathEntryList -CurrentPath $pathAdded -Entry "c:\otokuman\" -Action Add
+    Assert-Equal $pathAdded $pathIdemp "Update-PathEntryList: 既登録パスを重複追加しない（冪等）"
+    $pathRemoved = Update-PathEntryList -CurrentPath $pathAdded -Entry "C:\otokuman" -Action Remove
+    Assert-Equal "C:\Windows;C:\Tools" $pathRemoved "Update-PathEntryList: 指定パスを確実に削除"
 
     # Sync-UpdateStateAfterUpgrade
     $statePath = Join-Path $tmpData "update_state.json"

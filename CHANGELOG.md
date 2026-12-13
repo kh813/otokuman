@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.0.26 (2026-12-14)
+
+- **3 OS 統一のワンライナー導入と単一デプロイ先アーキテクチャへ刷新**:
+  - `install.ps1`（Windows: 既定 `C:\otokuman`）および `install.sh`（macOS / Linux: 既定 `/opt/otokuman`）を追加。一時フォルダ（`%TEMP%` / `/tmp`）で SHA-256 検証および `selftest` を完了してから単一デプロイ先へ直接展開し、`Downloads` フォルダにゴミを残さない導入を実現
+  - `C:\Program Files\otokuman` への複製配置を廃止し、Go 本体 (`internal/paths/paths.go`) および `otokuman-ctl.ps1` の既定 `INSTALL_DIR` を実行ファイル／スクリプト自身の配置先に統一（macOS / Linux と同一設計）
+  - どのフォルダからでも `otokuman-ctl --status` 等を実行できるよう、Windows では `otokuman-ctl.cmd` ラッパー＋システム `PATH` 登録、macOS / Linux では `/usr/local/bin/otokuman-ctl` シンボリックリンク（実体フォルダ解決対応）を導入
+  - 既に別フォルダで稼働中のサービスがある場合の重複配置ガード (`Assert-NoConflictingServiceInstallDir`)、旧 `C:\Program Files\otokuman` 残存時の警告、`icacls` の一般ユーザー読取 (`Users:RX`) 維持、`--uninstall` 時の安全なフォルダ保持を追加
+  - Web UI セルフアップデート (`internal/updater`) が `otokuman.exe` / `otokuman` 更新確定時に同じ `INSTALL_DIR` の `otokuman-ctl.ps1` / `otokuman-ctl.sh` も同時更新するよう同期対応
+
 ## v0.0.25 (2026-12-13)
 
 - **管理スクリプトを `otokuman-ctl.ps1`（Windows）/ `otokuman-ctl.sh`（macOS / Linux）に改名し、バイナリと同階層（ルート直下）へ配置**:

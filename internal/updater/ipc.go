@@ -251,3 +251,75 @@ func ExtractWebappBinaryFromZip(zipPath, destDir, goos string) (string, error) {
 
 	return "", fmt.Errorf("ZIP に実行ファイル (%s) が含まれていません", wantName)
 }
+
+// ControlScriptName returns the platform control script filename inside INSTALL_DIR.
+func ControlScriptName(goos string) string {
+	if goos == "windows" {
+		return "otokuman-ctl.ps1"
+	}
+	return "otokuman-ctl.sh"
+}
+
+// ExtractControlScriptFromZip safely extracts otokuman-ctl.ps1 (Windows) or otokuman-ctl.sh
+// (macOS/Linux) from a verified release ZIP so CLI and Web UI updates keep binary & script in sync.
+// Returns ("", false, nil) if the archive does not contain the control script.
+func ExtractControlScriptFromZip(zipPath, destDir, goos string) (string, bool, error) {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", false, fmt.Errorf("ZIP ファイルが破損しています: %w", err)
+	}
+	defer zr.Close()
+
+	wantName := ControlScriptName(goos)
+	if err := os.MkdirAll(destDir, 0o700); err != nil {
+		return "", false, err
+	}
+
+	const maxScriptSize = 5 * 1024 * 1024 // 5MB
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		cleaned := filepath.Clean(f.Name)
+		if strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
+			return "", false, fmt.Errorf("ZIP に不正なパスが含まれています: %q", f.Name)
+		}
+		base := filepath.Base(cleaned)
+		if !strings.EqualFold(base, wantName) {
+			continue
+		}
+
+		rc, err := f.Open()
+		if err != nil {
+			return "", false, fmt.Errorf("ZIP 内スクリプトの展開に失敗しました: %w", err)
+		}
+		outPath := filepath.Join(destDir, wantName)
+		mode := os.FileMode(0o755)
+		if goos == "windows" {
+			mode = 0o644
+		}
+		outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			_ = rc.Close()
+			return "", false, err
+		}
+		n, copyErr := io.Copy(outFile, io.LimitReader(rc, maxScriptSize+1))
+		_ = rc.Close()
+		closeErr := outFile.Close()
+		if copyErr != nil {
+			_ = os.Remove(outPath)
+			return "", false, fmt.Errorf("スクリプト展開中にエラーが発生しました: %w", copyErr)
+		}
+		if closeErr != nil {
+			_ = os.Remove(outPath)
+			return "", false, closeErr
+		}
+		if n == 0 || n > maxScriptSize {
+			_ = os.Remove(outPath)
+			return "", false, fmt.Errorf("展開されたスクリプトのサイズが不正です (%d バイト)", n)
+		}
+		return outPath, true, nil
+	}
+
+	return "", false, nil
+}
