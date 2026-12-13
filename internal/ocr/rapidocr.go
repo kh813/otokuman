@@ -6,10 +6,13 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -37,11 +40,20 @@ type rapidOCRResponse struct {
 	Lines  []OCRLine `json:"lines"`
 }
 
-// RapidOCRProvider runs local Python RapidOCR (ONNX Runtime) as a subprocess with zero network calls.
+// RapidOCRProvider runs local Python RapidOCR (ONNX Runtime) for fast text transcription (1-2s),
+// and optionally passes the transcribed text (no image!) to local Ollama LLM for accurate
+// structured field classification (issuer / title / amount / points / dates / conditions).
+// If Ollama is not configured or unavailable, it automatically falls back to Go rule parsing.
 type RapidOCRProvider struct {
 	mu        sync.RWMutex
 	pythonBin string
 	timeout   time.Duration
+
+	// Optional local Ollama text LLM for structured field analysis (loopback-only)
+	ollamaBaseURL string
+	ollamaModel   string
+	keepAlive     string
+	httpClient    *http.Client
 
 	// Cache CheckReady briefly so /readyz polling stays fast.
 	checkMu      sync.Mutex
@@ -50,14 +62,38 @@ type RapidOCRProvider struct {
 	lastCheckMsg string
 }
 
-func NewRapidOCRProvider(cfg config.OCRConfig) *RapidOCRProvider {
+func NewRapidOCRProvider(cfg config.OCRConfig, httpClient *http.Client) *RapidOCRProvider {
 	timeout := time.Duration(cfg.TimeoutSec) * time.Second
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:11434"
+	}
+	// Enforce loopback-only even for optional text LLM structuring
+	if err := config.ValidateLoopbackURL(baseURL); err != nil {
+		baseURL = ""
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{
+			Timeout: timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	keepAlive := strings.TrimSpace(cfg.KeepAlive)
+	if keepAlive == "" {
+		keepAlive = "5m"
+	}
 	return &RapidOCRProvider{
-		pythonBin: strings.TrimSpace(cfg.PythonBin),
-		timeout:   timeout,
+		pythonBin:     strings.TrimSpace(cfg.PythonBin),
+		timeout:       timeout,
+		ollamaBaseURL: baseURL,
+		ollamaModel:   strings.TrimSpace(cfg.Model),
+		keepAlive:     keepAlive,
+		httpClient:    httpClient,
 	}
 }
 
@@ -104,21 +140,49 @@ func (p *RapidOCRProvider) resolvePythonBin() string {
 }
 
 func (p *RapidOCRProvider) GetModel() string {
+	p.mu.RLock()
+	m := p.ollamaModel
+	p.mu.RUnlock()
+	if m != "" {
+		return m
+	}
 	return "rapidocr-onnxruntime"
 }
 
-func (p *RapidOCRProvider) SetModel(_ string) {
-	// RapidOCR uses bundled local ONNX models; model name is fixed.
+func (p *RapidOCRProvider) GetAnalysisModel() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.ollamaModel
 }
 
-func (p *RapidOCRProvider) ListModels(_ context.Context) ([]ModelInfo, error) {
-	return []ModelInfo{
-		{
-			Name:          "rapidocr-onnxruntime",
-			Family:        "rapidocr",
-			ParameterSize: "PP-OCRv4 ONNX (~50MB)",
-		},
-	}, nil
+func (p *RapidOCRProvider) SetModel(model string) {
+	m := strings.TrimSpace(model)
+	if m == "rapidocr-onnxruntime" {
+		m = ""
+	}
+	p.mu.Lock()
+	p.ollamaModel = m
+	p.mu.Unlock()
+
+	// Invalidate CheckReady cache so status message reflects the new model immediately
+	p.checkMu.Lock()
+	p.lastCheckAt = time.Time{}
+	p.checkMu.Unlock()
+}
+
+func (p *RapidOCRProvider) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	p.mu.RLock()
+	baseURL := p.ollamaBaseURL
+	client := p.httpClient
+	p.mu.RUnlock()
+
+	if baseURL != "" {
+		ol := &OllamaProvider{baseURL: baseURL, client: client}
+		if list, err := ol.ListModels(ctx); err == nil {
+			return list, nil
+		}
+	}
+	return []ModelInfo{}, nil
 }
 
 func (p *RapidOCRProvider) CheckReady(ctx context.Context) (bool, string) {
@@ -157,7 +221,24 @@ func (p *RapidOCRProvider) runCheck(ctx context.Context) (bool, string) {
 
 	var resp rapidOCRResponse
 	if jerr := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &resp); jerr == nil && resp.OK {
-		return true, fmt.Sprintf("利用可能 (%s)", resp.Engine)
+		engine := resp.Engine
+		if engine == "" {
+			engine = "rapidocr_onnxruntime"
+		}
+		p.mu.RLock()
+		model := p.ollamaModel
+		baseURL := p.ollamaBaseURL
+		client := p.httpClient
+		p.mu.RUnlock()
+
+		if model != "" && baseURL != "" {
+			ol := &OllamaProvider{baseURL: baseURL, model: model, client: client}
+			if olOK, _ := ol.CheckReady(tctx); olOK {
+				return true, fmt.Sprintf("利用可能 (%s + Ollama分析: %s)", engine, model)
+			}
+			return true, fmt.Sprintf("利用可能 (%s / Ollama未接続のためルール解析で動作)", engine)
+		}
+		return true, fmt.Sprintf("利用可能 (%s / ルール解析)", engine)
 	}
 	if resp.Error != "" {
 		return false, resp.Error + "（setup.ps1 --setup-rapidocr を実行してください）"
@@ -166,6 +247,128 @@ func (p *RapidOCRProvider) runCheck(ctx context.Context) (bool, string) {
 		return false, fmt.Sprintf("RapidOCR 実行環境エラー (%s): setup.ps1 --setup-rapidocr を実行してください", filepath.Base(pyBin))
 	}
 	return false, "RapidOCR の応答を解析できませんでした"
+}
+
+func buildTextStructuringPrompt(ocrText string, categories []string) string {
+	catList := strings.Join(categories, " / ")
+	if catList == "" {
+		catList = "飲食 / 買い物 / 交通 / レジャー / その他"
+	}
+	return fmt.Sprintf(`以下は日本の株主優待券・商品券・クーポン・ポイント券の画像を OCR で文字起こししたテキストです。
+このテキストから券面の情報を分析し、指定された JSON スキーマのみを返してください。
+- issuer: 発行元（会社名・店舗グループ名・ブランド名など）
+- title: 券種名・内容（株主優待お食事券、割引券、ポイント券など）
+- kind: 金額なら "amount"、ポイントなら "points"、枚数/回数券なら "ticket"
+- amount_text: 優待の価値を表す金額・ポイント・枚数の表記（例: "1,000円", "500pt", "1枚"）。「3,000円以上お買い上げで500円割引」のような条件文の金額ではなく、実際に使える割引額・額面を選んでください
+- valid_from_text: 利用開始日の表記（記載があれば）
+- expires_text: 有効期限の表記（和暦・西暦そのまま）
+- code: 券番号・PIN・クーポンコード（記載があれば）
+- conditions: 利用条件・対象店舗・お釣り不可などの注意事項
+- category_guess: 次のカテゴリ候補から最も近いもの1つ（該当なければ null）: %s
+- テキストに書かれていない情報は推測で捏造せず null を入れてください。
+
+--- OCR 文字起こし結果 ---
+%s`, catList, ocrText)
+}
+
+func formatOrderedOCRText(inLines []OCRLine) string {
+	lines := make([]OCRLine, 0, len(inLines))
+	for _, l := range inLines {
+		t := strings.TrimSpace(l.Text)
+		if t == "" {
+			continue
+		}
+		l.Text = t
+		lines = append(lines, l)
+	}
+	sort.SliceStable(lines, func(i, j int) bool {
+		dy := lines[i].Y - lines[j].Y
+		if dy < -14 || dy > 14 {
+			return lines[i].Y < lines[j].Y
+		}
+		return lines[i].X < lines[j].X
+	})
+	parts := make([]string, 0, len(lines))
+	for _, l := range lines {
+		parts = append(parts, l.Text)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (p *RapidOCRProvider) analyzeTextWithOllama(ctx context.Context, ocrText string, categories []string) (*RawExtraction, string, error) {
+	p.mu.RLock()
+	baseURL := p.ollamaBaseURL
+	model := p.ollamaModel
+	keepAlive := p.keepAlive
+	client := p.httpClient
+	p.mu.RUnlock()
+
+	if baseURL == "" || model == "" {
+		return nil, "", fmt.Errorf("ollama text model not configured")
+	}
+	if err := config.ValidateLoopbackURL(baseURL); err != nil {
+		return nil, "", err
+	}
+
+	// Text-only chat payload (NO images -> 5x-15x faster than VLM!)
+	payload := map[string]any{
+		"model":      model,
+		"stream":     false,
+		"think":      false,
+		"keep_alive": keepAlive,
+		"options": map[string]any{
+			"temperature": 0,
+			"num_predict": 512,
+		},
+		"format": outputJSONSchema(),
+		"messages": []map[string]any{
+			{
+				"role":    "user",
+				"content": buildTextStructuringPrompt(ocrText, categories),
+			},
+		},
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/chat", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("Ollama エラー応答 (HTTP %d)", resp.StatusCode)
+	}
+
+	var chatResp struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(respBytes, &chatResp); err != nil {
+		return nil, "", err
+	}
+	content := extractJSONObject(chatResp.Message.Content)
+	var out RawExtraction
+	if err := json.Unmarshal([]byte(content), &out); err != nil {
+		return nil, "", err
+	}
+	out.RawText = ocrText
+	return &out, model, nil
 }
 
 func (p *RapidOCRProvider) Extract(ctx context.Context, jpegBytes []byte, categories []string) (*RawExtraction, string, error) {
@@ -192,6 +395,7 @@ func (p *RapidOCRProvider) Extract(ctx context.Context, jpegBytes []byte, catego
 	tctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
+	// Step 1: Fast local Python RapidOCR transcription (image -> text lines)
 	cmd := exec.CommandContext(tctx, pyBin, "-X", "utf8", "-c", rapidOCRScript, tmpPath)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -213,10 +417,21 @@ func (p *RapidOCRProvider) Extract(ctx context.Context, jpegBytes []byte, catego
 		return nil, "rapidocr-onnxruntime", fmt.Errorf("RapidOCR の処理に失敗しました")
 	}
 
-	raw := ParseVoucherLines(resp.Lines, categories)
 	engineName := resp.Engine
 	if engineName == "" {
 		engineName = "rapidocr-onnxruntime"
 	}
+
+	orderedText := formatOrderedOCRText(resp.Lines)
+
+	// Step 2: If an Ollama text model is configured, classify the transcribed text via Ollama LLM (fast, text-only!).
+	// Automatically falls back to deterministic Go rule parser if Ollama is stopped or returns an error.
+	if orderedText != "" && p.GetAnalysisModel() != "" {
+		if llmRaw, llmModel, llmErr := p.analyzeTextWithOllama(tctx, orderedText, categories); llmErr == nil && llmRaw != nil {
+			return llmRaw, engineName + "+" + llmModel, nil
+		}
+	}
+
+	raw := ParseVoucherLines(resp.Lines, categories)
 	return raw, engineName, nil
 }

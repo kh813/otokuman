@@ -202,6 +202,10 @@ try {
             Assert-Equal 0 $res.ExitCode "setup.ps1 $rArg -WhatIf が exit 0 で終了すること"
             Assert-True ($res.Output -match "rapidocr-onnxruntime") "setup.ps1 $rArg -WhatIf が RapidOCR セットアップ経路に入ること"
         }
+        $resHybrid = Invoke-SetupCLI -ArgList @("--setup-rapidocr", "-OcrModel", "qwen2.5:3b", "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
+        Assert-Equal 0 $resHybrid.ExitCode "setup.ps1 --setup-rapidocr -OcrModel qwen2.5:3b -WhatIf が許可されること"
+        $resRapidOnly = Invoke-SetupCLI -ArgList @("--setup-rapidocr", "-SkipOllama", "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
+        Assert-Equal 0 $resRapidOnly.ExitCode "setup.ps1 --setup-rapidocr -SkipOllama -WhatIf が許可されること"
     }
 
     # ------------------------------------------------------------------

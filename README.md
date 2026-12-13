@@ -94,24 +94,30 @@
 .\scripts\setup.ps1 --help
 ```
 
-### 4. OCR（高速 Python RapidOCR / ローカル Ollama）のセットアップ
+### 4. OCR（高速 Python RapidOCR + 軽量 Ollama テキスト分析）のセットアップ
 
-**おすすめ・最速セットアップ**: Python `rapidocr-onnxruntime`（約 50MB・数十秒で導入完了・CPU のみでも 1〜3 秒で文字起こし・完全ローカル）：
+**おすすめ・高速ハイブリッド構成**: 画像の文字起こしは Python `rapidocr-onnxruntime`（約 50MB・1〜2 秒）で行い、文字起こしテキストから社名・金額・ポイント・有効期限・利用条件を軽量 Ollama テキストモデル（`qwen2.5:3b` 等・テキストのみなので 1〜3 秒）で分類します：
 
 ```powershell
 .\scripts\setup.ps1 --setup-rapidocr
 ```
 
-Ollama（VLM）を使いたい場合（PC の CPU / メモリ / GPU を診断しておすすめモデルを自動導入）：
+Ollama を一切使わず RapidOCR + ルール解析だけで最速導入したい場合（約 50MB・数十秒で完了）：
+
+```powershell
+.\scripts\setup.ps1 --setup-rapidocr -SkipOllama
+```
+
+ハイブリッド分析用の軽量 Ollama モデルを指定して導入する場合（例: 超軽量 `qwen2.5:1.5b` 約 1.0GB）：
+
+```powershell
+.\scripts\setup.ps1 --setup-rapidocr -OcrModel qwen2.5:1.5b
+```
+
+Ollama の VLM モデル単体で画像読み取りを行う場合：
 
 ```powershell
 .\scripts\setup.ps1 --setup-ocr
-```
-
-使用する Ollama モデル名を手動指定して導入・反映（例: `qwen2.5vl:3b`）：
-
-```powershell
-.\scripts\setup.ps1 --setup-ocr -OcrModel qwen2.5vl:3b
 ```
 
 ### 5. ヘルスチェック・手動バックアップ

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.0.20 (2026-12-13)
+
+- **RapidOCR（Python 高速文字起こし）＋ Ollama 軽量テキスト LLM（項目分析）ハイブリッド構成**を実装:
+  - 画像の文字起こしはローカル Python `rapidocr-onnxruntime`（約 50MB・1〜2 秒）で高速実行
+  - 抽出したテキストのみ（画像なし）をローカル Ollama の軽量テキストモデル（`qwen2.5:3b` / `qwen2.5:1.5b` 等）に渡して、発行元・券種名・金額/ポイント/枚数・有効期間・利用条件・ジャンルを 1〜3 秒で高精度に構造化分類
+  - Ollama が停止中または未設定の場合は自動的に Go ルールベースパーサーへフォールバック
+- Web 管理画面（設定タブ）から、RapidOCR 選択時にも項目分析に使う Ollama テキストモデル（またはルール解析のみ）を 1 クリックで選択・即時反映できるよう改善
+- `scripts/setup.ps1 --setup-rapidocr` が Ollama 導入済み環境では軽量テキスト分析モデル (`qwen2.5:3b` / `qwen2.5:1.5b`) も自動セットアップし、`-SkipOllama` で RapidOCR 単体の超軽量セットアップにも対応
+
 ## v0.0.19 (2026-12-13)
 
 - 高速・軽量なローカル Python OCR エンジン **`RapidOCR (rapidocr-onnxruntime)`** プロバイダ (`ocr.provider: rapidocr`) を追加（約 50MB・数十秒でセットアップ完了・CPU のみでも 1〜3 秒で文字起こし・完全ローカル処理）

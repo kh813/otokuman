@@ -125,15 +125,15 @@ func (s *Service) CurrentModel() string {
 // HandleListOCRModels handles GET /api/ocr/models.
 func (s *Service) HandleListOCRModels(w http.ResponseWriter, r *http.Request) {
 	ready, detail := s.CheckReady(r.Context())
-	curModel := s.CurrentModel()
 	s.mu.RLock()
 	curProvider := s.cfg.OCR.Provider
+	curModel := s.cfg.OCR.Model
 	ocrCfgCopy := s.cfg.OCR
 	s.mu.RUnlock()
 
 	var installed []ocr.ModelInfo
 	listErr := ""
-	// Always query Ollama installed models if base_url is loopback so user can switch between providers smoothly
+	// Query Ollama installed models so user can select either a text-analysis LLM (for RapidOCR hybrid) or a VLM (for Ollama)
 	if ocrCfgCopy.Provider == "ollama" || ocrCfgCopy.Provider == "openai_compat" {
 		if mm, ok := s.getProvider().(ocr.ModelManager); ok {
 			list, err := mm.ListModels(r.Context())
@@ -161,11 +161,12 @@ func (s *Service) HandleListOCRModels(w http.ResponseWriter, r *http.Request) {
 		installed = []ocr.ModelInfo{}
 	}
 
-	rapidReady, rapidDetail := ocr.NewRapidOCRProvider(ocrCfgCopy).CheckReady(r.Context())
+	rapidReady, rapidDetail := ocr.NewRapidOCRProvider(ocrCfgCopy, nil).CheckReady(r.Context())
 	recommended := []map[string]string{
-		{"name": "qwen2.5vl:7b", "note": "高精度・日本語優待券向け推奨 (RAM 24GB以上 / VRAM 8GB以上)"},
-		{"name": "qwen2.5vl:3b", "note": "軽量・速度と精度のバランス重視 (RAM 12GB以上)"},
-		{"name": "gemma3:4b", "note": "省メモリ環境向け小型マルチモーダルモデル"},
+		{"name": "qwen2.5:3b", "note": "【RapidOCR併用・推奨】軽量テキスト分析モデル (約1.9GB / 1〜3秒で社名・金額・ポイントを分類)"},
+		{"name": "qwen2.5:1.5b", "note": "【RapidOCR併用・超軽量】省メモリ向けテキスト分析モデル (約1.0GB)"},
+		{"name": "qwen2.5vl:3b", "note": "【Ollama単独VLM】軽量・速度と精度のバランス重視 (RAM 12GB以上)"},
+		{"name": "qwen2.5vl:7b", "note": "【Ollama単独VLM】高精度・日本語優待券向け (RAM 24GB以上 / VRAM 8GB以上)"},
 	}
 	writeMediaJSON(w, http.StatusOK, map[string]any{
 		"provider":           curProvider,
@@ -183,23 +184,28 @@ func (s *Service) HandleListOCRModels(w http.ResponseWriter, r *http.Request) {
 // HandleUpdateOCRModel handles PUT /api/ocr/model (persists provider/model to config.yaml and hot-reloads active OCR provider).
 func (s *Service) HandleUpdateOCRModel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Provider string `json:"provider"`
-		Model    string `json:"model"`
+		Provider string  `json:"provider"`
+		Model    *string `json:"model"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
 	if err != nil || json.Unmarshal(raw, &body) != nil {
 		writeMediaError(w, http.StatusBadRequest, "リクエスト形式が不正です。")
 		return
 	}
-	model := strings.TrimSpace(body.Model)
-	if strings.ContainsAny(model, " \t\r\n") || len(model) > 128 {
-		writeMediaError(w, http.StatusBadRequest, "モデル名の形式が不正です。")
-		return
-	}
 	reqProvider := strings.TrimSpace(body.Provider)
 	if reqProvider != "" && reqProvider != "rapidocr" && reqProvider != "ollama" && reqProvider != "openai_compat" {
 		writeMediaError(w, http.StatusBadRequest, "OCR エンジンは rapidocr / ollama / openai_compat のいずれかを指定してください。")
 		return
+	}
+	var modelProvided bool
+	var model string
+	if body.Model != nil {
+		modelProvided = true
+		model = strings.TrimSpace(*body.Model)
+		if strings.ContainsAny(model, " \t\r\n") || len(model) > 128 {
+			writeMediaError(w, http.StatusBadRequest, "モデル名の形式が不正です。")
+			return
+		}
 	}
 
 	// Update config in memory and persist to config.yaml atomically
@@ -209,7 +215,7 @@ func (s *Service) HandleUpdateOCRModel(w http.ResponseWriter, r *http.Request) {
 	if reqProvider != "" {
 		s.cfg.OCR.Provider = reqProvider
 	}
-	if s.cfg.OCR.Provider != "rapidocr" || model != "" {
+	if modelProvided {
 		s.cfg.OCR.Model = model
 	}
 	cfgCopy := *s.cfg
@@ -230,7 +236,7 @@ func (s *Service) HandleUpdateOCRModel(w http.ResponseWriter, r *http.Request) {
 			s.provider = newProv
 			s.mu.Unlock()
 		}
-	} else if mm, ok := s.getProvider().(ocr.ModelManager); ok {
+	} else if mm, ok := s.getProvider().(ocr.ModelManager); ok && modelProvided {
 		mm.SetModel(cfgCopy.OCR.Model)
 	}
 
@@ -245,7 +251,7 @@ func (s *Service) HandleUpdateOCRModel(w http.ResponseWriter, r *http.Request) {
 	writeMediaJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"provider":   cfgCopy.OCR.Provider,
-		"model":      s.CurrentModel(),
+		"model":      cfgCopy.OCR.Model,
 		"ocr_ready":  ready,
 		"ocr_detail": detail,
 	})

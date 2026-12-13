@@ -2,6 +2,9 @@ package ocr
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -115,7 +118,7 @@ echo '{"ok":true,"engine":"rapidocr_onnxruntime","lines":[{"text":"株式会社�
 		Provider:   "rapidocr",
 		PythonBin:  fakePy,
 		TimeoutSec: 15,
-	})
+	}, nil)
 	ready, detail := rp.CheckReady(context.Background())
 	if !ready || !strings.Contains(detail, "rapidocr_onnxruntime") {
 		t.Fatalf("CheckReady = (%v, %q), want ready", ready, detail)
@@ -131,5 +134,74 @@ echo '{"ok":true,"engine":"rapidocr_onnxruntime","lines":[{"text":"株式会社�
 	norm := ValidateAndNormalize(raw, BarcodeResult{}, []string{"飲食"}, "2026-07-01")
 	if norm.Issuer != "株式会社モック珈琲" || norm.InitialAmount == nil || *norm.InitialAmount != 500 || norm.ExpiresAt != "2027-05-31" {
 		t.Fatalf("unexpected normalized result: %+v", norm)
+	}
+
+	// Hybrid mode: RapidOCR transcribes text -> Ollama text-only LLM classifies issuer/amount/points (NO images sent!)
+	sawTextOnlyChat := false
+	ollamaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_, _ = w.Write([]byte(`{"models":[{"name":"qwen2.5:3b"}]}`))
+		case "/api/chat":
+			var reqBody map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+				t.Errorf("failed to decode chat req: %v", err)
+			}
+			msgs, _ := reqBody["messages"].([]any)
+			if len(msgs) == 1 {
+				m0, _ := msgs[0].(map[string]any)
+				if _, hasImages := m0["images"]; hasImages {
+					t.Errorf("hybrid Ollama text analysis must NOT send images payload")
+				}
+				content, _ := m0["content"].(string)
+				if strings.Contains(content, "株式会社モック珈琲") {
+					sawTextOnlyChat = true
+				}
+			}
+			_, _ = w.Write([]byte(`{"message":{"content":"{\"issuer\":\"モック珈琲グループ\",\"title\":\"株主優待ドリンク券\",\"kind\":\"points\",\"amount_text\":\"500pt\",\"valid_from_text\":null,\"expires_text\":\"2027年5月31日\",\"code\":null,\"conditions\":\"店内飲食のみ\",\"category_guess\":\"飲食\"}"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ollamaMock.Close()
+
+	rpHybrid := NewRapidOCRProvider(config.OCRConfig{
+		Provider:   "rapidocr",
+		PythonBin:  fakePy,
+		BaseURL:    ollamaMock.URL,
+		Model:      "qwen2.5:3b",
+		TimeoutSec: 15,
+	}, nil)
+	hReady, hDetail := rpHybrid.CheckReady(context.Background())
+	if !hReady || !strings.Contains(hDetail, "Ollama分析: qwen2.5:3b") {
+		t.Fatalf("hybrid CheckReady = (%v, %q), want Ollama分析", hReady, hDetail)
+	}
+	hRaw, hEngine, err := rpHybrid.Extract(context.Background(), []byte("fake-jpeg"), []string{"飲食"})
+	if err != nil {
+		t.Fatalf("hybrid Extract failed: %v", err)
+	}
+	if !sawTextOnlyChat {
+		t.Fatal("expected hybrid Extract to send transcribed OCR text to Ollama /api/chat")
+	}
+	if hEngine != "rapidocr_onnxruntime+qwen2.5:3b" {
+		t.Errorf("hybrid engine = %q, want rapidocr_onnxruntime+qwen2.5:3b", hEngine)
+	}
+	hNorm := ValidateAndNormalize(hRaw, BarcodeResult{}, []string{"飲食"}, "2026-07-01")
+	if hNorm.Issuer != "モック珈琲グループ" || hNorm.Kind != domain.KindPoints || hNorm.InitialAmount == nil || *hNorm.InitialAmount != 500 {
+		t.Fatalf("unexpected hybrid normalized result: %+v", hNorm)
+	}
+
+	// Fallback: if Ollama is unreachable, hybrid mode must seamlessly fall back to Go rule parser
+	ollamaMock.Close()
+	fbRaw, fbEngine, err := rpHybrid.Extract(context.Background(), []byte("fake-jpeg"), []string{"飲食"})
+	if err != nil {
+		t.Fatalf("hybrid fallback Extract failed: %v", err)
+	}
+	if fbEngine != "rapidocr_onnxruntime" {
+		t.Errorf("fallback engine = %q, want rapidocr_onnxruntime", fbEngine)
+	}
+	fbNorm := ValidateAndNormalize(fbRaw, BarcodeResult{}, []string{"飲食"}, "2026-07-01")
+	if fbNorm.Issuer != "株式会社モック珈琲" || fbNorm.InitialAmount == nil || *fbNorm.InitialAmount != 500 {
+		t.Fatalf("unexpected fallback result: %+v", fbNorm)
 	}
 }

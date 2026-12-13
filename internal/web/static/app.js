@@ -1111,13 +1111,16 @@
     const installedNames = new Set((ocrModels.installed_models || []).map((m) => m.name));
     const fmtSizeGB = (bytes) => (bytes && bytes > 0 ? ` (${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB)` : '');
 
-    const modelOptions = ['<option value="">未設定（OCR 無効・手動入力のみ）</option>'];
+    const emptyModelLabel = activeProvider === 'rapidocr'
+      ? '未設定（RapidOCR + ルール解析のみ・最速 1〜2秒）'
+      : '未設定（OCR 無効・手動入力のみ）';
+    const modelOptions = [`<option value="">${emptyModelLabel}</option>`];
     (ocrModels.installed_models || []).forEach((m) => {
       const sel = ocrModels.current_model === m.name ? 'selected' : '';
       const param = m.parameter_size ? ` / ${m.parameter_size}` : '';
       modelOptions.push(`<option value="${esc(m.name)}" ${sel}>${esc(m.name)}${esc(param)}${esc(fmtSizeGB(m.size_bytes))}</option>`);
     });
-    if (activeProvider !== 'rapidocr' && ocrModels.current_model && !installedNames.has(ocrModels.current_model)) {
+    if (ocrModels.current_model && !installedNames.has(ocrModels.current_model)) {
       modelOptions.push(`<option value="${esc(ocrModels.current_model)}" selected>${esc(ocrModels.current_model)}（Ollama に未導入）</option>`);
     }
 
@@ -1135,17 +1138,17 @@
           <div class="field">
             <label for="ocr-provider-select">使用するローカル OCR エンジン</label>
             <select id="ocr-provider-select">
-              <option value="rapidocr" ${activeProvider === 'rapidocr' ? 'selected' : ''}>RapidOCR（Python・高速 1〜3秒・軽量 約50MB）${ocrModels.rapidocr_ready ? ' [導入済]' : ' [未導入]'}</option>
-              <option value="ollama" ${activeProvider === 'ollama' ? 'selected' : ''}>Ollama（ローカル VLM・高精度）</option>
+              <option value="rapidocr" ${activeProvider === 'rapidocr' ? 'selected' : ''}>RapidOCR + Ollama テキスト分析（高速 2〜5秒・おすすめ）${ocrModels.rapidocr_ready ? ' [導入済]' : ' [未導入]'}</option>
+              <option value="ollama" ${activeProvider === 'ollama' ? 'selected' : ''}>Ollama VLM 単独（画像を直接 AI へ送信）</option>
             </select>
           </div>
-          <div class="field ${activeProvider === 'rapidocr' ? 'hidden' : ''}" id="ollama-model-field">
-            <label for="ocr-model-select">Ollama に導入済みのモデルから選択</label>
+          <div class="field" id="ollama-model-field">
+            <label for="ocr-model-select" id="ocr-model-label">${activeProvider === 'rapidocr' ? '文字起こし後の項目分析に使う Ollama テキストモデル（任意）' : 'Ollama に導入済みの VLM モデルから選択'}</label>
             <select id="ocr-model-select">${modelOptions.join('')}</select>
           </div>
           <div id="rapidocr-info-box" class="${activeProvider === 'rapidocr' ? '' : 'hidden'}" style="font-size:0.84rem;color:var(--muted);margin-bottom:10px;">
             RapidOCR 状態: <strong>${esc(ocrModels.rapidocr_detail || '未確認')}</strong>
-            ${!ocrModels.rapidocr_ready ? '<div style="margin-top:4px;">※ Windows 管理者 PowerShell で <code>.\\scripts\\setup.ps1 --setup-rapidocr</code> を実行すると数十秒で導入できます。</div>' : ''}
+            ${!ocrModels.rapidocr_ready ? '<div style="margin-top:4px;">※ Windows 管理者 PowerShell で <code>.\\scripts\\setup.ps1 --setup-rapidocr</code> を実行すると RapidOCR と軽量分析モデルを一括導入できます。</div>' : ''}
           </div>
           <div id="ocr-model-feedback" style="font-size:0.86rem;color:var(--primary);margin-bottom:8px;"></div>
           <div class="btn-group">
@@ -1154,8 +1157,8 @@
           </div>
         </form>
         <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);font-size:0.82rem;color:var(--muted);">
-          <div><strong>高速セットアップ（推奨・約50MB / 1〜3秒で文字起こし）:</strong> <code>.\\scripts\\setup.ps1 --setup-rapidocr</code></div>
-          <div style="margin-top:6px;"><strong>Ollama VLM 推奨モデル:</strong></div>
+          <div><strong>おすすめセットアップ（高速文字起こし＋軽量 LLM 分析）:</strong> <code>.\\scripts\\setup.ps1 --setup-rapidocr</code></div>
+          <div style="margin-top:6px;"><strong>推奨 Ollama モデル一覧:</strong></div>
           ${(ocrModels.recommended_models || []).map((rm) => {
             const has = installedNames.has(rm.name);
             return `<div>・<code>${esc(rm.name)}</code> ${has ? '<span class="badge badge-available">導入済</span>' : '<span class="badge badge-closed">未導入</span>'} — ${esc(rm.note)}</div>`;
@@ -1222,10 +1225,20 @@
     if (providerSel) {
       providerSel.addEventListener('change', () => {
         const isRapid = providerSel.value === 'rapidocr';
-        const olField = document.getElementById('ollama-model-field');
         const rapidBox = document.getElementById('rapidocr-info-box');
-        if (olField) olField.classList.toggle('hidden', isRapid);
+        const modelLbl = document.getElementById('ocr-model-label');
+        const modelSel = document.getElementById('ocr-model-select');
         if (rapidBox) rapidBox.classList.toggle('hidden', !isRapid);
+        if (modelLbl) {
+          modelLbl.textContent = isRapid
+            ? '文字起こし後の項目分析に使う Ollama テキストモデル（任意）'
+            : 'Ollama に導入済みの VLM モデルから選択';
+        }
+        if (modelSel && modelSel.options.length > 0 && modelSel.options[0].value === '') {
+          modelSel.options[0].textContent = isRapid
+            ? '未設定（RapidOCR + ルール解析のみ・最速 1〜2秒）'
+            : '未設定（OCR 無効・手動入力のみ）';
+        }
       });
     }
 

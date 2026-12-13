@@ -55,7 +55,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.19"
+$ScriptVersion = "v0.0.20"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -74,7 +74,7 @@ function Show-SetupUsage {
     Write-Host "  -Stop                   otokuman / otokuman-updater サービスおよび手動プロセスを停止 (別名: stop)"
     Write-Host "  -Status                 サービス状態・稼働プロセス・稼働バージョン・URL を表示 (別名: status / 一般権限可)"
     Write-Host "  -ResetConfig            config.yaml を最新の config.yaml.example で上書き"
-    Write-Host "  -SetupRapidOcr          Python RapidOCR (約50MB・1〜3秒で高速文字起こし) を自動導入・設定 (別名: --setup-rapidocr)"
+    Write-Host "  -SetupRapidOcr          Python RapidOCR + 軽量 Ollama テキスト分析モデルを自動導入・設定 (別名: --setup-rapidocr)"
     Write-Host "  -SetupOcr               PC スペック診断とおすすめ Ollama OCR モデルの自動セットアップ (別名: setup-ocr)"
     Write-Host "  -OcrModel <名前>        使用する Ollama モデル名を手動指定"
     Write-Host "  -TargetVersion <タグ>   -ForceUpgrade 時の対象バージョンを指定 (例: v0.0.15)"
@@ -189,8 +189,8 @@ function Resolve-SetupArguments {
         $result.Error = "-Stop / -Status と -SetupOcr / -SetupRapidOcr / -OcrModel は同時に指定できません。"
         return $result
     }
-    if ($result.SetupRapidOcr -and ($result.SetupOcr -or $OcrModel)) {
-        $result.Error = "-SetupRapidOcr と -SetupOcr / -OcrModel は同時に指定できません（どちらか一方を選んでください）。"
+    if ($result.SetupRapidOcr -and $result.SetupOcr) {
+        $result.Error = "-SetupRapidOcr と -SetupOcr は同時に指定できません（どちらか一方を選んでください）。"
         return $result
     }
     if (($result.Stop -or $result.Status) -and $ResetConfig) {
@@ -1237,6 +1237,44 @@ function Invoke-RapidOcrSetup {
     if (Test-Path $CfgPath) {
         [void](Set-ConfigOcrProvider -CfgPath $CfgPath -ProviderName "rapidocr" -PythonBinPath $venvPy)
         Write-SetupLog "INFO" "config.yaml の ocr.provider を 'rapidocr' (python_bin=$venvPy) に設定しました。"
+
+        # Optional hybrid structuring: if Ollama is installed (and -SkipOllama not set), pull a lightweight text-only LLM
+        if (-not $SkipOllama) {
+            $olExe = Find-OllamaExe
+            if ($olExe) {
+                $existingModel = ""
+                $mLine = Select-String -Path $CfgPath -Pattern '^\s*model:\s*"?([^"#\s]+)"?' | Select-Object -First 1
+                if ($mLine -and $mLine.Matches.Count -gt 0 -and $mLine.Matches[0].Groups.Count -gt 1) {
+                    $existingModel = $mLine.Matches[0].Groups[1].Value
+                }
+                $textModel = $OcrModel
+                if (-not $textModel) {
+                    if ($existingModel) {
+                        $textModel = $existingModel
+                        Write-SetupLog "INFO" "既存の Ollama モデル ($existingModel) を RapidOCR 文字起こし結果の項目分析に利用します。"
+                    } else {
+                        $hw = Get-RecommendedOcrModel -ModelsDir $OllamaModelsDir
+                        $textModel = if ($hw.RamGB -ge 12.0 -or $hw.VramGB -ge 4.0) { "qwen2.5:3b" } else { "qwen2.5:1.5b" }
+                        Write-SetupLog "INFO" "ハイブリッド項目分析用に軽量テキスト LLM '$textModel' を自動選択しました。"
+                    }
+                }
+                if (Ensure-OllamaRunning -OllamaExePath $olExe) {
+                    Write-SetupLog "INFO" "軽量テキスト分析モデル '$textModel' を確認・取得します..."
+                    $env:OLLAMA_HOST = "127.0.0.1:11434"
+                    & $olExe pull $textModel
+                    if ($LASTEXITCODE -eq 0) {
+                        [void](Set-ConfigOcrModel -CfgPath $CfgPath -ModelName $textModel)
+                        Write-SetupLog "INFO" "config.yaml の ocr.model を '$textModel' に設定しました（RapidOCR 文字起こし + Ollama テキスト分析のハイブリッド構成）。"
+                    } else {
+                        Write-SetupLog "WARN" "ollama pull $textModel に失敗しました（RapidOCR + ルール解析でそのまま動作します）。"
+                    }
+                } else {
+                    Write-SetupLog "WARN" "Ollama が未起動のため RapidOCR + ルール解析のみで設定しました（後で設定画面から Ollama 分析モデルを追加できます）。"
+                }
+            } else {
+                Write-SetupLog "INFO" "Ollama 未導入のため RapidOCR + ルール解析で動作します（最速 1〜2秒）。"
+            }
+        }
     }
 }
 
