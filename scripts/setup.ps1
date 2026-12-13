@@ -1,0 +1,347 @@
+﻿<#
+.SYNOPSIS
+    otokuman Windows Native セットアップ・修復・アンインストールスクリプト（冪等・管理者権限必須）
+.DESCRIPTION
+    仕様書第 11.2 章に基づき、INSTALL_DIR と DATA_DIR を分離して導入・修復・アンインストールを行います。
+    - 既定で既存の DB・設定・画像には一切触れません。
+    - -Uninstall は本アプリ専用のサービス・タスク・ファイアウォール規則・実行ファイルのみを解除し、既定でデータを保持します。
+    - -Uninstall -PurgeData は確認プロンプトおよび安全なパス検証の後に DATA_DIR を削除します。
+    - Ollama・取得済みモデル・cloudflared・Cloudflare Tunnel 自体は共有利用のため自動削除しません。
+#>
+
+[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
+param(
+    [switch]$Uninstall,
+    [switch]$KeepData,
+    [switch]$PurgeData,
+    [string]$InstallDir = "$env:ProgramFiles\otokuman",
+    [string]$DataDir = "$env:ProgramData\otokuman",
+    [string]$ServiceAccount = "NT AUTHORITY\LocalService",
+    [string]$OllamaModelsDir = "$env:ProgramData\otokuman-ollama-models",
+    [string]$BinarySourceDir = "",
+    [switch]$ForcePurgeConfirm
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$AppName = "otokuman"
+$WebappServiceName = "otokuman"
+$UpdaterServiceName = "otokuman-updater"
+$OllamaTaskName = "otokuman-ollama-autostart"
+$FirewallRuleName = "otokuman-block-external-8080"
+
+if ($KeepData -and $PurgeData) {
+    throw "-KeepData と -PurgeData は同時に指定できません。"
+}
+if ($PurgeData -and -not $Uninstall) {
+    throw "-PurgeData は -Uninstall と併用してください。"
+}
+
+# 1. Administrator privilege & OS version check
+function Test-IsAdmin {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if (-not (Test-IsAdmin)) {
+    throw "このスクリプトは管理者権限で実行してください。"
+}
+
+$osVer = [System.Environment]::OSVersion.Version
+if ($osVer.Major -lt 10) {
+    throw "Windows 10 / 11 以上が必要です (検出: $osVer)。"
+}
+
+$LogDir = Join-Path $DataDir "logs"
+$LogFile = Join-Path $LogDir ("setup-" + (Get-Date -Format "yyyyMMdd") + ".log")
+
+function Write-SetupLog {
+    param([string]$Level, [string]$Message)
+    $ts = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ss+09:00")
+    # Never log secret tokens or webhook URLs
+    $safe = $Message -replace 'https?://(hooks\.slack\.com|chat\.googleapis\.com)/\S+', '[REDACTED]'
+    $line = "[$ts] [$Level] $safe"
+    Write-Host $line
+    if (-not $WhatIfPreference -and (Test-Path $LogDir)) {
+        Add-Content -Path $LogFile -Value $line -Encoding UTF8
+    }
+}
+
+function Test-SafePathForPurge {
+    param([string]$TargetPath)
+    $full = [System.IO.Path]::GetFullPath($TargetPath).TrimEnd('\')
+    if ([string]::IsNullOrWhiteSpace($full) -or $full.Length -lt 6) {
+        return $false
+    }
+    $forbidden = @(
+        "C:",
+        $env:SystemRoot,
+        $env:ProgramFiles,
+        ${env:ProgramFiles(x86)},
+        $env:ProgramData,
+        $env:USERPROFILE,
+        "C:\Users"
+    ) | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\') }
+
+    foreach ($f in $forbidden) {
+        if ($full.Equals($f, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+    }
+    # Require the final leaf name to contain otokuman unless explicitly confirmed
+    $leaf = Split-Path -Leaf $full
+    if ($leaf -notmatch 'otokuman') {
+        return $false
+    }
+    return $true
+}
+
+# ==============================================================================
+# UNINSTALL MODE (App-owned resources ONLY; NEVER deletes Ollama / cloudflared)
+# ==============================================================================
+if ($Uninstall) {
+    Write-SetupLog "INFO" "otokuman のアンインストールを開始します（共有依存の Ollama / cloudflared は削除しません）。"
+
+    $completed = @()
+    $failed = @()
+
+    try {
+        # Stop & uninstall updater service
+        $updSvc = Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue
+        if ($updSvc) {
+            if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "updater サービス停止・登録解除")) {
+                if ($updSvc.Status -ne 'Stopped') { Stop-Service -Name $UpdaterServiceName -Force -ErrorAction SilentlyContinue }
+                $updExe = Join-Path $InstallDir "updater.exe"
+                if (Test-Path $updExe) { & $updExe uninstall } else { sc.exe delete $UpdaterServiceName | Out-Null }
+                $completed += "サービス解除: $UpdaterServiceName"
+            }
+        }
+
+        # Stop & uninstall webapp service
+        $webSvc = Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue
+        if ($webSvc) {
+            if ($PSCmdlet.ShouldProcess($WebappServiceName, "webapp サービス停止・登録解除")) {
+                if ($webSvc.Status -ne 'Stopped') { Stop-Service -Name $WebappServiceName -Force -ErrorAction SilentlyContinue }
+                $webExe = Join-Path $InstallDir "otokuman.exe"
+                if (Test-Path $webExe) { & $webExe uninstall } else { sc.exe delete $WebappServiceName | Out-Null }
+                $completed += "サービス解除: $WebappServiceName"
+            }
+        }
+
+        # Remove ONLY app-owned Ollama startup task (never uninstall Ollama or models)
+        $task = Get-ScheduledTask -TaskName $OllamaTaskName -ErrorAction SilentlyContinue
+        if ($task) {
+            if ($PSCmdlet.ShouldProcess($OllamaTaskName, "アプリ専用自動起動タスク解除")) {
+                Unregister-ScheduledTask -TaskName $OllamaTaskName -Confirm:$false
+                $completed += "タスク解除: $OllamaTaskName"
+            }
+        }
+
+        # Remove ONLY app-owned firewall rule
+        $fw = Get-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue
+        if ($fw) {
+            if ($PSCmdlet.ShouldProcess($FirewallRuleName, "アプリ専用ファイアウォール規則削除")) {
+                Remove-NetFirewallRule -DisplayName $FirewallRuleName
+                $completed += "ファイアウォール規則削除: $FirewallRuleName"
+            }
+        }
+
+        # Remove INSTALL_DIR binaries
+        if (Test-Path $InstallDir) {
+            if (-not (Test-SafePathForPurge $InstallDir)) {
+                throw "INSTALL_DIR ($InstallDir) は安全な削除対象パスではありません。中止します。"
+            }
+            if ($PSCmdlet.ShouldProcess($InstallDir, "実行ファイルディレクトリ削除")) {
+                Remove-Item -Path $InstallDir -Recurse -Force
+                $completed += "実行ファイル削除: $InstallDir"
+            }
+        }
+
+        # Data handling: keep by default, delete ONLY on -PurgeData with verification & prompt
+        if ($PurgeData) {
+            if (-not (Test-SafePathForPurge $DataDir)) {
+                throw "DATA_DIR ($DataDir) は安全な削除対象パスではないため、誤削除防止により中止しました。"
+            }
+            if (Test-Path $DataDir) {
+                $proceed = $ForcePurgeConfirm
+                if (-not $proceed -and -not $WhatIfPreference) {
+                    $ans = Read-Host "警告: $DataDir 配下の全データ（DB・画像・設定・バックアップ・ログ）を完全削除します。続行するには 'DELETE' と入力してください"
+                    $proceed = ($ans -eq 'DELETE')
+                }
+                if ($WhatIfPreference -or $proceed) {
+                    if ($PSCmdlet.ShouldProcess($DataDir, "DATA_DIR の完全削除 (-PurgeData)")) {
+                        Remove-Item -Path $DataDir -Recurse -Force
+                        $completed += "データ完全削除: $DataDir"
+                    }
+                } else {
+                    Write-Host "確認が一致しなかったため、DATA_DIR ($DataDir) は保持されました。"
+                }
+            }
+        } else {
+            Write-Host "DATA_DIR ($DataDir) のデータは既定により保持されました。"
+        }
+    } catch {
+        $failed += $_.Exception.Message
+        Write-Warning "アンインストール中にエラーが発生しました。再実行することで安全に続行できます。"
+        Write-Host "処理済み: $($completed -join ', ')"
+        Write-Host "未処理/失敗: $($failed -join ', ')"
+        throw
+    }
+
+    Write-Host "アンインストール完了（処理済み: $($completed -join ', ')）。"
+    exit 0
+}
+
+# ==============================================================================
+# INSTALL / REPAIR MODE (Idempotent; never overwrites DB / config / images)
+# ==============================================================================
+
+# Ensure DATA_DIR subdirectories first
+$dataSubDirs = @($DataDir, (Join-Path $DataDir "uploads"), (Join-Path $DataDir "uploads\images"), (Join-Path $DataDir "uploads\tmp"), (Join-Path $DataDir "backups"), (Join-Path $DataDir "logs"), (Join-Path $DataDir "update"))
+foreach ($d in $dataSubDirs) {
+    if (-not (Test-Path $d)) {
+        if ($PSCmdlet.ShouldProcess($d, "ディレクトリ作成")) {
+            New-Item -ItemType Directory -Path $d -Force | Out-Null
+        }
+    }
+}
+
+Write-SetupLog "INFO" "otokuman セットアップを開始します (INSTALL_DIR=$InstallDir, DATA_DIR=$DataDir)"
+
+# 2. Check / install Ollama (winget -> official installer fallback)
+$ollamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
+if (-not $ollamaCmd) {
+    Write-SetupLog "INFO" "Ollama が未導入のため導入を試みます。"
+    if ($PSCmdlet.ShouldProcess("Ollama", "Ollama インストール")) {
+        $installed = $false
+        if (Get-Command winget -ErrorAction SilentlyContinue) {
+            try {
+                winget install --id Ollama.Ollama --silent --accept-package-agreements --accept-source-agreements
+                if ($LASTEXITCODE -eq 0) { $installed = $true }
+            } catch {
+                Write-SetupLog "WARN" "winget による Ollama 導入に失敗しました。公式インストーラにフォールバックします。"
+            }
+        }
+        if (-not $installed) {
+            $installer = Join-Path $env:TEMP "OllamaSetup.exe"
+            Invoke-WebRequest -Uri "https://ollama.com/download/OllamaSetup.exe" -OutFile $installer -UseBasicParsing
+            Start-Process -FilePath $installer -ArgumentList "/VERYSILENT /NORESTART" -Wait
+            Remove-Item $installer -Force -ErrorAction SilentlyContinue
+        }
+    }
+} else {
+    Write-SetupLog "INFO" "Ollama は導入済みのためスキップします。"
+}
+
+# 3. Set machine environment variables (spec 11.3)
+$envVars = @{
+    "OLLAMA_HOST"         = "127.0.0.1:11434"
+    "OLLAMA_VULKAN"       = "1"
+    "OLLAMA_KEEP_ALIVE"   = "5m"
+    "OLLAMA_NUM_PARALLEL" = "1"
+    "OLLAMA_MODELS"       = $OllamaModelsDir
+    "OTOKUMAN_INSTALL_DIR" = $InstallDir
+    "OTOKUMAN_DATA_DIR"    = $DataDir
+}
+foreach ($kv in $envVars.GetEnumerator()) {
+    if ($PSCmdlet.ShouldProcess("Machine Env $($kv.Key)", "環境変数設定")) {
+        [System.Environment]::SetEnvironmentVariable($kv.Key, $kv.Value, [System.EnvironmentVariableTarget]::Machine)
+    }
+}
+
+# 4. Register login-independent Ollama startup task with restart on failure
+if ($PSCmdlet.ShouldProcess($OllamaTaskName, "Ollama 常駐タスク登録（ログオン不要・異常終了時再起動）")) {
+    $ollamaExe = (Get-Command ollama -ErrorAction SilentlyContinue)?.Source
+    if ($ollamaExe) {
+        $action = New-ScheduledTaskAction -Execute $ollamaExe -Argument "serve"
+        $trigger = New-ScheduledTaskTrigger -AtStartup
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
+        $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskName $OllamaTaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+    }
+}
+
+# 5. Create INSTALL_DIR and copy binaries if BinarySourceDir provided
+if (-not (Test-Path $InstallDir)) {
+    if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR 作成")) {
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+    }
+}
+if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
+    foreach ($bin in @("otokuman.exe", "updater.exe")) {
+        $src = Join-Path $BinarySourceDir $bin
+        $dst = Join-Path $InstallDir $bin
+        if (Test-Path $src) {
+            if ($PSCmdlet.ShouldProcess($dst, "バイナリ配置 ($bin)")) {
+                Copy-Item -Path $src -Destination $dst -Force
+            }
+        }
+    }
+}
+
+# 6. Configure least-privilege NTFS ACLs:
+#    - INSTALL_DIR: Administrators & SYSTEM full, ServiceAccount read/execute only
+#    - DATA_DIR: Administrators & SYSTEM full, ServiceAccount modify ONLY (no Everyone access)
+if ($PSCmdlet.ShouldProcess($DataDir, "DATA_DIR 最小権限 ACL 設定")) {
+    icacls $DataDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)M" | Out-Null
+}
+if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR 管理者専用書込 ACL 設定")) {
+    icacls $InstallDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" | Out-Null
+}
+
+# Block external inbound traffic to port 8080 explicitly (127.0.0.1 only)
+if (-not (Get-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue)) {
+    if ($PSCmdlet.ShouldProcess($FirewallRuleName, "ポート 8080 外部着信ブロック規則作成")) {
+        New-NetFirewallRule -DisplayName $FirewallRuleName -Direction Inbound -Protocol TCP -LocalPort 8080 -RemoteAddress Any -Action Block | Out-Null
+    }
+}
+
+# 7. Register webapp & updater Windows Services
+$webappExe = Join-Path $InstallDir "otokuman.exe"
+$updaterExe = Join-Path $InstallDir "updater.exe"
+
+if (Test-Path $webappExe) {
+    if (-not (Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue)) {
+        if ($PSCmdlet.ShouldProcess($WebappServiceName, "otokuman Windows サービス登録")) {
+            & $webappExe install --user $ServiceAccount
+            sc.exe failure $WebappServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+        }
+    }
+    # Pull configured ocr.model if specified in config.yaml
+    $cfgPath = Join-Path $DataDir "config.yaml"
+    if (Test-Path $cfgPath) {
+        $modelLine = Select-String -Path $cfgPath -Pattern '^\s*model:\s*"?([^"#\s]+)"?' | Select-Object -First 1
+        if ($modelLine -and $modelLine.Matches[0].Groups[1].Value) {
+            $modelName = $modelLine.Matches[0].Groups[1].Value
+            if ($PSCmdlet.ShouldProcess($modelName, "Ollama モデル取得 (ollama pull)")) {
+                & ollama pull $modelName
+            }
+        }
+    }
+}
+
+if (Test-Path $updaterExe) {
+    if (-not (Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue)) {
+        if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "updater Windows サービス登録 (LocalSystem)")) {
+            & $updaterExe install
+            sc.exe failure $UpdaterServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+        }
+    }
+}
+
+# Guide cloudflared service setup (interactive token input; NEVER logged)
+if (Get-Command cloudflared -ErrorAction SilentlyContinue) {
+    Write-SetupLog "INFO" "cloudflared が検出されました。トンネルをサービス登録する場合は別途 'cloudflared service install <TOKEN>' を実行してください（トークンはログに残りません）。"
+} else {
+    Write-SetupLog "INFO" "cloudflared は未導入です。外部公開時は Cloudflare Tunnel + Access を構成してください。"
+}
+
+# 8. Run otokuman.exe check
+if ((Test-Path $webappExe) -and -not $WhatIfPreference) {
+    Write-SetupLog "INFO" "otokuman.exe check を実行します..."
+    & $webappExe check
+}
+
+Write-SetupLog "INFO" "otokuman セットアップが完了しました。"

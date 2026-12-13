@@ -1,0 +1,35 @@
+# Binaries & build artifacts
+/bin/
+/dist/
+*.exe
+*.zip
+*.sig
+checksums.txt
+/otokuman
+/updater
+
+# Local runtime data & secrets (never commit real DB, photos, configs, keys)
+data/
+uploads/
+backups/
+logs/
+*.db
+*.db-wal
+*.db-shm
+config.yaml
+config.local.yaml
+.env
+.env.*
+*.key
+*.pem
+*.sec
+
+# Real voucher test photos (for -tags ocr_live only)
+testdata/live/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

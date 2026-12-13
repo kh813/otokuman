@@ -1,0 +1,496 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/kardianos/service"
+
+	"otokuman/internal/api"
+	"otokuman/internal/auth"
+	"otokuman/internal/backup"
+	"otokuman/internal/check"
+	"otokuman/internal/clock"
+	"otokuman/internal/config"
+	"otokuman/internal/db"
+	"otokuman/internal/logging"
+	"otokuman/internal/media"
+	"otokuman/internal/notify"
+	"otokuman/internal/ocr"
+	"otokuman/internal/paths"
+	"otokuman/internal/repo"
+	"otokuman/internal/updater"
+	"otokuman/internal/version"
+	"otokuman/internal/web"
+)
+
+const webappServiceName = "otokuman"
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	cmd := "serve"
+	var subArgs []string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd = args[0]
+		subArgs = args[1:]
+	} else {
+		subArgs = args
+	}
+
+	switch cmd {
+	case "version", "-v", "--version":
+		fmt.Println(version.String())
+		return 0
+	case "help", "-h", "--help":
+		printUsage()
+		return 0
+	case "serve":
+		return runServe(subArgs)
+	case "check":
+		return runCheck()
+	case "backup":
+		return runBackup()
+	case "selftest":
+		return runSelfTest(subArgs)
+	case "update", "upgrade":
+		return runUpdate(subArgs)
+	case "install":
+		return runServiceControl("install", subArgs)
+	case "uninstall":
+		return runServiceControl("uninstall", subArgs)
+	default:
+		fmt.Fprintf(os.Stderr, "不明なサブコマンドです: %s\n", cmd)
+		printUsage()
+		return 2
+	}
+}
+
+func runServe(args []string) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	devNoAuth := fs.Bool("dev-no-auth", false, "開発専用: 127.0.0.1 待ち受け時に auth.mode=none を許可する")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	allowNoAuth := *devNoAuth || os.Getenv("OTOKUMAN_DEV_NO_AUTH") == "1"
+
+	prg := &webappProgram{allowNoAuth: allowNoAuth}
+	svcCfg := newWebappServiceConfig("")
+	svc, err := service.New(prg, svcCfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "サービス初期化に失敗しました: %v\n", err)
+		return 1
+	}
+
+	// If running under Windows Service / systemd / launchd (non-interactive), run via kardianos/service
+	if !service.Interactive() {
+		if err := svc.Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "サービス実行エラー: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	// Interactive CLI mode
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := prg.runServer(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "サーバ起動に失敗しました: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+type webappProgram struct {
+	allowNoAuth bool
+	cancel      context.CancelFunc
+	done        chan error
+}
+
+func (p *webappProgram) Start(s service.Service) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
+	p.done = make(chan error, 1)
+	go func() {
+		p.done <- p.runServer(ctx)
+	}()
+	return nil
+}
+
+func (p *webappProgram) Stop(s service.Service) error {
+	if p.cancel != nil {
+		p.cancel()
+	}
+	if p.done != nil {
+		select {
+		case <-p.done:
+		case <-time.After(15 * time.Second):
+		}
+	}
+	return nil
+}
+
+// runServer executes the full startup sequence defined in spec section 4.
+func (p *webappProgram) runServer(ctx context.Context) error {
+	clk := clock.NewReal()
+
+	// 1. Resolve INSTALL_DIR / DATA_DIR & create missing dirs
+	layout, err := paths.Resolve()
+	if err != nil {
+		return err
+	}
+	if err := layout.EnsureDataDirs(); err != nil {
+		return err
+	}
+
+	// 2. Load or generate default config.yaml (never overwrites existing)
+	cfg, created, err := config.LoadOrInit(layout.ConfigFile())
+	if err != nil {
+		return err
+	}
+	if err := cfg.Validate(config.ValidateOptions{
+		AllowNoAuth:      p.allowNoAuth,
+		RequireServeAuth: true,
+	}); err != nil {
+		return err
+	}
+
+	logger, err := logging.New(layout.LogsDir(), clk, os.Stderr)
+	if err != nil {
+		return err
+	}
+	defer logger.Close()
+
+	if created {
+		logger.Info("startup", "既定の config.yaml を生成しました", map[string]any{"path": layout.ConfigFile()})
+	}
+
+	// 3. Open DB, apply PRAGMAs, run pending migrations (with automatic pre-migration backup)
+	database, err := db.Open(layout.DBFile())
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+
+	applied, preBk, err := database.Migrate(ctx, layout.BackupsDir(), clk)
+	if err != nil {
+		return err
+	}
+	if applied > 0 {
+		logger.Info("db", "マイグレーションを適用しました", map[string]any{"applied": applied, "pre_backup": preBk})
+	}
+	repository := repo.New(database, clk)
+
+	// 4. Initialize OCR provider & check Ollama readiness (non-fatal if offline)
+	var ocrProv ocr.Provider
+	if prov, err := ocr.NewProvider(cfg.OCR, nil); err == nil {
+		ocrProv = prov
+		ready, detail := prov.CheckReady(ctx)
+		if ready {
+			logger.Info("ocr", "OCR 接続確認完了", map[string]any{"detail": detail})
+		} else {
+			logger.Warn("ocr", "OCR は現在利用できません（手動入力は利用可能）", map[string]any{"detail": detail})
+		}
+	} else {
+		logger.Warn("ocr", "OCR プロバイダの初期化をスキップしました", map[string]any{"error": err.Error()})
+	}
+
+	mediaSvc := media.NewService(layout, cfg, repository, ocrProv, clk, logger)
+	defer mediaSvc.Close()
+
+	// 5. Clean up expired uploads/tmp/ files on startup (and periodically every hour)
+	if removed, err := mediaSvc.CleanupExpiredTmp(ctx); err == nil && removed > 0 {
+		logger.Info("media", "期限切れの一時画像を削除しました", map[string]any{"count": removed})
+	}
+	go func() {
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = mediaSvc.CleanupExpiredTmp(ctx)
+			}
+		}
+	}()
+
+	// 6. Start notification scheduler (with startup catch-up) & daily backup scheduler
+	notifySvc := notify.NewService(cfg, database, nil, clk, logger)
+	notifySvc.StartScheduler(ctx)
+
+	backupMgr := backup.NewManager(layout, cfg, database, repository, clk, logger)
+	backupMgr.StartScheduler(ctx)
+
+	// Static PWA handler (go:embed or external static_dir override)
+	staticHandler, err := web.NewHandler(cfg.Server.StaticDir)
+	if err != nil {
+		return err
+	}
+
+	// Auth verifier & Update manager
+	verifier := auth.NewVerifier(cfg.Auth, auth.WithClock(clk))
+	var apiServer *api.Server
+	updateMgr := updater.NewManager(layout, cfg, nil, backupMgr, nil, clk, logger)
+
+	apiServer = api.NewServer(cfg, repository, verifier, logger,
+		api.WithOllamaChecker(mediaSvc),
+		api.WithMediaHandler(mediaSvc),
+		api.WithNotifyHandler(notifySvc),
+		api.WithUpdateHandler(updateMgr),
+		api.WithStaticHandler(staticHandler),
+	)
+
+	// Re-create updateMgr wired with apiServer as MaintenanceSetter
+	updateMgr = updater.NewManager(layout, cfg, nil, backupMgr, apiServer, clk, logger)
+	apiServer = api.NewServer(cfg, repository, verifier, logger,
+		api.WithOllamaChecker(mediaSvc),
+		api.WithMediaHandler(mediaSvc),
+		api.WithNotifyHandler(notifySvc),
+		api.WithUpdateHandler(updateMgr),
+		api.WithStaticHandler(staticHandler),
+	)
+	updateMgr.StartPeriodicCheck(ctx)
+
+	// If updater started this version during verification, keep maintenance mode until confirmed (spec 16.5 step 7)
+	if st := updater.LoadState(layout.UpdateStateFile()); st.Maintenance {
+		apiServer.SetMaintenance(true)
+		go func() {
+			ticker := time.NewTicker(1 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if !updater.LoadState(layout.UpdateStateFile()).Maintenance {
+						apiServer.SetMaintenance(false)
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	// 7. Listen strictly on 127.0.0.1
+	ln, err := net.Listen("tcp", cfg.Server.Listen)
+	if err != nil {
+		return fmt.Errorf("待ち受けポート (%s) を開けませんでした: %w", cfg.Server.Listen, err)
+	}
+
+	httpSrv := &http.Server{
+		Handler:           apiServer,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	logger.Info("server", "otokuman サーバを起動しました", map[string]any{
+		"listen":    cfg.Server.Listen,
+		"version":   version.Version,
+		"auth_mode": cfg.Auth.Mode,
+		"data_dir":  layout.DataDir,
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+		logger.Info("server", "otokuman サーバを停止しました", nil)
+		return nil
+	case err := <-errCh:
+		return err
+	}
+}
+
+func runCheck() int {
+	layout, err := paths.Resolve()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "パス解決エラー: %v\n", err)
+		return 1
+	}
+	cfg, _, err := config.LoadOrInit(layout.ConfigFile())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "設定読み込みエラー: %v\n", err)
+		return 1
+	}
+	rep := check.Run(context.Background(), layout, cfg, clock.NewReal())
+	rep.Print(os.Stdout)
+	if !rep.OK {
+		return 1
+	}
+	return 0
+}
+
+func runBackup() int {
+	ctx := context.Background()
+	clk := clock.NewReal()
+	layout, err := paths.Resolve()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "パス解決エラー: %v\n", err)
+		return 1
+	}
+	if err := layout.EnsureDataDirs(); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return 1
+	}
+	cfg, _, err := config.LoadOrInit(layout.ConfigFile())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "設定読み込みエラー: %v\n", err)
+		return 1
+	}
+	database, err := db.Open(layout.DBFile())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "DB オープンエラー: %v\n", err)
+		return 1
+	}
+	defer database.Close()
+	if _, _, err := database.Migrate(ctx, layout.BackupsDir(), clk); err != nil {
+		fmt.Fprintf(os.Stderr, "DB マイグレーションエラー: %v\n", err)
+		return 1
+	}
+	repository := repo.New(database, clk)
+	mgr := backup.NewManager(layout, cfg, database, repository, clk, nil)
+	res, err := mgr.Run(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "バックアップ失敗: %v\n", err)
+		return 1
+	}
+	fmt.Printf("バックアップを作成・検証しました: %s (券: %d件, 画像: %d件)\n", res.Dir, res.Manifest.VoucherCount, len(res.Manifest.ImageHashes))
+	if res.CopiedTo != "" {
+		fmt.Printf("外部複製先: %s\n", res.CopiedTo)
+	}
+	return 0
+}
+
+func runSelfTest(args []string) int {
+	fs := flag.NewFlagSet("selftest", flag.ContinueOnError)
+	cfgPath := fs.String("config", "", "検証する config.yaml のパス（任意）")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := updater.RunSelfTest(context.Background(), *cfgPath); err != nil {
+		fmt.Fprintf(os.Stderr, "selftest 失敗: %v\n", err)
+		return 1
+	}
+	fmt.Println("selftest: OK")
+	return 0
+}
+
+func runUpdate(args []string) int {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	checkOnly := fs.Bool("check", false, "最新版の有無のみ確認する")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ctx := context.Background()
+	clk := clock.NewReal()
+	layout, err := paths.Resolve()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return 1
+	}
+	cfg, _, err := config.LoadOrInit(layout.ConfigFile())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return 1
+	}
+
+	if *checkOnly {
+		mgr := updater.NewManager(layout, cfg, nil, nil, nil, clk, nil)
+		st, err := mgr.Check(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "更新確認に失敗しました: %v\n", err)
+			return 1
+		}
+		fmt.Printf("現在: %s / 最新: %s / 更新あり: %v\n", st.CurrentVersion, st.LatestVersion, st.UpdateAvailable)
+		return 0
+	}
+
+	database, err := db.Open(layout.DBFile())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "DB オープン失敗: %v\n", err)
+		return 1
+	}
+	defer database.Close()
+	repository := repo.New(database, clk)
+	bkMgr := backup.NewManager(layout, cfg, database, repository, clk, nil)
+	mgr := updater.NewManager(layout, cfg, nil, bkMgr, nil, clk, nil)
+
+	plan, _, err := mgr.PrepareAndApply(ctx, "manual_cli")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "更新適用に失敗しました: %v\n", err)
+		return 1
+	}
+	fmt.Printf("バージョン %s への更新を updater サービスへ依頼しました。\n", plan.TargetVersion)
+	return 0
+}
+
+func newWebappServiceConfig(userName string) *service.Config {
+	cfg := &service.Config{
+		Name:        webappServiceName,
+		DisplayName: "otokuman 優待券管理アプリ",
+		Description: "株主優待券・ポイント残高管理 Web アプリケーション",
+		Arguments:   []string{"serve"},
+	}
+	if userName != "" {
+		cfg.UserName = userName
+	}
+	return cfg
+}
+
+func runServiceControl(action string, args []string) int {
+	fs := flag.NewFlagSet(action, flag.ContinueOnError)
+	userName := fs.String("user", "", "サービス実行アカウント（任意）")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	prg := &webappProgram{}
+	svc, err := service.New(prg, newWebappServiceConfig(*userName))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "サービス設定エラー: %v\n", err)
+		return 1
+	}
+	if err := service.Control(svc, action); err != nil {
+		fmt.Fprintf(os.Stderr, "サービス操作 (%s) に失敗しました: %v\n", action, err)
+		return 1
+	}
+	fmt.Printf("サービス (%s) の %s が完了しました。\n", webappServiceName, action)
+	return 0
+}
+
+func printUsage() {
+	fmt.Println("otokuman - 優待券・ポイント残高管理アプリ")
+	fmt.Println("")
+	fmt.Println("使い方:")
+	fmt.Println("  otokuman [コマンド] [オプション]")
+	fmt.Println("")
+	fmt.Println("コマンド:")
+	fmt.Println("  serve       Web サーバを起動する（既定。--dev-no-auth で開発時認証無効化）")
+	fmt.Println("  check       設定・DB 整合性・Ollama 疎通・ディレクトリ権限を検査する")
+	fmt.Println("  backup      DB と画像のバックアップを即時実行する")
+	fmt.Println("  update      最新版の確認と適用（--check で確認のみ、別名: upgrade）")
+	fmt.Println("  selftest    更新前の自己診断を実行する")
+	fmt.Println("  install     Windows サービスを登録する（--user で低権限アカウント指定可）")
+	fmt.Println("  uninstall   Windows サービスを解除する")
+	fmt.Println("  version     バージョンを表示する")
+}

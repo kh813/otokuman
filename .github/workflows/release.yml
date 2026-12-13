@@ -1,0 +1,143 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-before-release:
+    uses: ./.github/workflows/ci.yml
+
+  build-and-draft:
+    needs: verify-before-release
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.create_draft.outputs.release_id }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Determine release metadata
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" == *-* ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cross-build & package ZIP artifacts
+        env:
+          UPDATE_PUBKEY: ${{ vars.OTOKUMAN_UPDATE_PUBKEY }}
+        run: |
+          make cross-build VERSION="${GITHUB_REF_NAME}" COMMIT="${GITHUB_SHA::7}" UPDATE_REPO="${GITHUB_REPOSITORY}" UPDATE_PUBKEY="${UPDATE_PUBKEY}"
+          mkdir -p release_assets
+
+          mkdir -p pkg_win
+          cp dist/otokuman-win-x64.exe pkg_win/otokuman.exe
+          cp dist/updater-win-x64.exe pkg_win/updater.exe
+          cp README.md pkg_win/README.md
+          (cd pkg_win && zip -r ../release_assets/otokuman-win-x64.zip .)
+
+          mkdir -p pkg_mac
+          cp dist/otokuman-mac-arm64 pkg_mac/otokuman
+          cp dist/updater-mac-arm64 pkg_mac/updater
+          cp README.md pkg_mac/README.md
+          (cd pkg_mac && zip -r ../release_assets/otokuman-mac-arm64.zip .)
+
+          mkdir -p pkg_linux
+          cp dist/otokuman-linux-x64 pkg_linux/otokuman
+          cp dist/updater-linux-x64 pkg_linux/updater
+          cp README.md pkg_linux/README.md
+          (cd pkg_linux && zip -r ../release_assets/otokuman-linux-x64.zip .)
+
+          (cd release_assets && sha256sum otokuman-*.zip > checksums.txt)
+
+      - name: Sign checksums.txt (Ed25519)
+        env:
+          SIGNING_PRIVATE_KEY: ${{ secrets.OTOKUMAN_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$SIGNING_PRIVATE_KEY" ]; then
+            echo "OTOKUMAN_SIGNING_PRIVATE_KEY secret is required" >&2
+            exit 1
+          fi
+          go run -e /dev/stdin << 'EOF'
+          package main
+          import (
+            "crypto/ed25519"
+            "encoding/base64"
+            "os"
+          )
+          func main() {
+            seed, err := base64.StdEncoding.DecodeString(os.Getenv("SIGNING_PRIVATE_KEY"))
+            if err != nil { panic(err) }
+            priv := ed25519.NewKeyFromSeed(seed)
+            data, err := os.ReadFile("release_assets/checksums.txt")
+            if err != nil { panic(err) }
+            sig := ed25519.Sign(priv, data)
+            if err := os.WriteFile("release_assets/checksums.txt.sig", []byte(base64.StdEncoding.EncodeToString(sig)+"\n"), 0600); err != nil { panic(err) }
+          }
+          EOF
+
+      - name: Upload artifact for Windows smoke verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets
+          path: release_assets/
+
+      - name: Create Draft GitHub Release
+        id: create_draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FLAGS="--draft --title ${GITHUB_REF_NAME} --generate-notes"
+          if [ "${{ steps.meta.outputs.is_prerelease }}" = "true" ]; then
+            FLAGS="$FLAGS --prerelease"
+          fi
+          gh release create "${GITHUB_REF_NAME}" release_assets/* $FLAGS
+
+  windows-artifact-smoke:
+    needs: build-and-draft
+    runs-on: windows-latest
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+          path: release_assets
+
+      - name: Extract and smoke-test Windows distribution ZIP
+        shell: pwsh
+        run: |
+          Expand-Archive -Path .\release_assets\otokuman-win-x64.zip -DestinationPath .\smoke_win -Force
+          $env:OTOKUMAN_DATA_DIR = Join-Path $env:RUNNER_TEMP "otokuman-smoke-data"
+          & .\smoke_win\otokuman.exe version
+          & .\smoke_win\otokuman.exe selftest
+          & .\smoke_win\updater.exe version
+
+  publish-release:
+    needs: [build-and-draft, windows-artifact-smoke]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Publish verified Draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "${GITHUB_REF_NAME}" --draft=false

@@ -1,0 +1,364 @@
+package ocr
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"otokuman/internal/config"
+)
+
+// Provider abstracts local VLM OCR engines (Ollama / OpenAI-compatible local server).
+type Provider interface {
+	Extract(ctx context.Context, jpegBytes []byte, categories []string) (*RawExtraction, string, error)
+	CheckReady(ctx context.Context) (bool, string)
+}
+
+// NewProvider constructs the configured local OCRProvider, rejecting any non-loopback base_url.
+func NewProvider(cfg config.OCRConfig, httpClient *http.Client) (Provider, error) {
+	if err := config.ValidateLoopbackURL(cfg.BaseURL); err != nil {
+		return nil, fmt.Errorf("OCR プロバイダの初期化を拒否しました: %w", err)
+	}
+	if httpClient == nil {
+		timeout := time.Duration(cfg.TimeoutSec) * time.Second
+		if timeout <= 0 {
+			timeout = 120 * time.Second
+		}
+		httpClient = &http.Client{
+			Timeout: timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	switch cfg.Provider {
+	case "ollama":
+		return &OllamaProvider{
+			baseURL:   base,
+			model:     strings.TrimSpace(cfg.Model),
+			keepAlive: cfg.KeepAlive,
+			client:    httpClient,
+		}, nil
+	case "openai_compat":
+		return &OpenAICompatProvider{
+			baseURL: base,
+			model:   strings.TrimSpace(cfg.Model),
+			client:  httpClient,
+		}, nil
+	default:
+		return nil, fmt.Errorf("未対応の OCR プロバイダです: %q", cfg.Provider)
+	}
+}
+
+func buildPrompt(categories []string) string {
+	catList := strings.Join(categories, " / ")
+	return fmt.Sprintf(`あなたは日本の株主優待券・クーポン・ポイント券の読み取り専用アシスタントです。
+画像に書かれている内容だけを抽出してください。
+書かれていない項目は必ず null にしてください。推測や補完はしないでください。
+日付や金額は画像の表記どおりの文字列で返してください（和暦や「まで」もそのまま）。
+category_guess は次の登録済みカテゴリ名から最も近いものを1つ選ぶか、該当なければ null にしてください: [%s]
+出力は指定された JSON スキーマのみ返してください。`, catList)
+}
+
+func outputJSONSchema() map[string]any {
+	strOrNull := map[string]any{"type": []string{"string", "null"}}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"issuer":          strOrNull,
+			"title":           strOrNull,
+			"kind":            map[string]any{"type": "string", "enum": []string{"ticket", "points", "amount", "unknown"}},
+			"amount_text":     strOrNull,
+			"valid_from_text": strOrNull,
+			"expires_text":    strOrNull,
+			"code":            strOrNull,
+			"conditions":      strOrNull,
+			"category_guess":  strOrNull,
+			"raw_text":        map[string]any{"type": "string"},
+		},
+		"required": []string{"issuer", "title", "kind", "amount_text", "valid_from_text", "expires_text", "code", "conditions", "category_guess", "raw_text"},
+	}
+}
+
+// --- Ollama Provider ---
+
+type OllamaProvider struct {
+	baseURL   string
+	model     string
+	keepAlive string
+	client    *http.Client
+}
+
+func (p *OllamaProvider) CheckReady(ctx context.Context) (bool, string) {
+	if p.model == "" {
+		return false, "ocr.model が設定されていません"
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, p.baseURL+"/api/tags", nil)
+	if err != nil {
+		return false, "Ollama リクエストの作成に失敗しました"
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return false, "Ollama に接続できません"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Sprintf("Ollama が異常応答を返しました (HTTP %d)", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return false, "Ollama 応答の読み込みに失敗しました"
+	}
+	var tags struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(body, &tags); err != nil {
+		return false, "Ollama モデル一覧の解析に失敗しました"
+	}
+	for _, m := range tags.Models {
+		if m.Name == p.model || strings.TrimSuffix(m.Name, ":latest") == p.model {
+			return true, "利用可能 (" + p.model + ")"
+		}
+	}
+	return false, fmt.Sprintf("モデル %q が Ollama に導入されていません", p.model)
+}
+
+func (p *OllamaProvider) Extract(ctx context.Context, jpegBytes []byte, categories []string) (*RawExtraction, string, error) {
+	if err := config.ValidateLoopbackURL(p.baseURL); err != nil {
+		return nil, "", err
+	}
+	if p.model == "" {
+		return nil, "", fmt.Errorf("OCR モデルが未設定です")
+	}
+
+	b64 := base64.StdEncoding.EncodeToString(jpegBytes)
+	keepAlive := p.keepAlive
+	if keepAlive == "" {
+		keepAlive = "5m"
+	}
+
+	payload := map[string]any{
+		"model":      p.model,
+		"stream":     false,
+		"keep_alive": keepAlive,
+		"options":    map[string]any{"temperature": 0},
+		"format":     outputJSONSchema(),
+		"messages": []map[string]any{
+			{
+				"role":    "user",
+				"content": buildPrompt(categories),
+				"images":  []string{b64},
+			},
+		},
+	}
+
+	// Spec section 7.5: retry once if returned JSON is malformed.
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		raw, err := p.callOnce(ctx, payload)
+		if err == nil {
+			return raw, p.model, nil
+		}
+		lastErr = err
+		if !isMalformedJSONErr(err) {
+			break
+		}
+	}
+	return nil, p.model, lastErr
+}
+
+type malformedJSONError struct {
+	err error
+}
+
+func (e malformedJSONError) Error() string {
+	return "OCR 結果 JSON の解析に失敗しました: " + e.err.Error()
+}
+func (e malformedJSONError) Unwrap() error { return e.err }
+
+func isMalformedJSONErr(err error) bool {
+	_, ok := err.(malformedJSONError)
+	return ok
+}
+
+func (p *OllamaProvider) callOnce(ctx context.Context, payload map[string]any) (*RawExtraction, error) {
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/api/chat", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("Ollama 呼び出しに失敗しました: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("Ollama 応答の読み込みに失敗しました: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Ollama エラー応答 (HTTP %d)", resp.StatusCode)
+	}
+
+	var chatResp struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(respBytes, &chatResp); err != nil {
+		return nil, malformedJSONError{err: err}
+	}
+	content := extractJSONObject(chatResp.Message.Content)
+	var out RawExtraction
+	if err := json.Unmarshal([]byte(content), &out); err != nil {
+		return nil, malformedJSONError{err: err}
+	}
+	return &out, nil
+}
+
+// --- OpenAI-compatible local provider (e.g. OpenVINO Model Server on 127.0.0.1) ---
+
+type OpenAICompatProvider struct {
+	baseURL string
+	model   string
+	client  *http.Client
+}
+
+func (p *OpenAICompatProvider) CheckReady(ctx context.Context) (bool, string) {
+	if p.model == "" {
+		return false, "ocr.model が設定されていません"
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, p.baseURL+"/v1/models", nil)
+	if err != nil {
+		return false, "OCR サーバ確認リクエストの作成に失敗しました"
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return false, "ローカル OCR サーバに接続できません"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Sprintf("ローカル OCR サーバが異常応答を返しました (HTTP %d)", resp.StatusCode)
+	}
+	return true, "利用可能 (" + p.model + ")"
+}
+
+func (p *OpenAICompatProvider) Extract(ctx context.Context, jpegBytes []byte, categories []string) (*RawExtraction, string, error) {
+	if err := config.ValidateLoopbackURL(p.baseURL); err != nil {
+		return nil, "", err
+	}
+	if p.model == "" {
+		return nil, "", fmt.Errorf("OCR モデルが未設定です")
+	}
+
+	dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes)
+	payload := map[string]any{
+		"model":           p.model,
+		"temperature":     0,
+		"response_format": map[string]any{"type": "json_object"},
+		"messages": []map[string]any{
+			{
+				"role": "user",
+				"content": []map[string]any{
+					{"type": "text", "text": buildPrompt(categories)},
+					{"type": "image_url", "image_url": map[string]any{"url": dataURL}},
+				},
+			},
+		},
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		raw, err := p.callOnce(ctx, payload)
+		if err == nil {
+			return raw, p.model, nil
+		}
+		lastErr = err
+		if !isMalformedJSONErr(err) {
+			break
+		}
+	}
+	return nil, p.model, lastErr
+}
+
+func (p *OpenAICompatProvider) callOnce(ctx context.Context, payload map[string]any) (*RawExtraction, error) {
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/v1/chat/completions", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("ローカル OCR サーバ呼び出しに失敗しました: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ローカル OCR サーバエラー (HTTP %d)", resp.StatusCode)
+	}
+
+	var oaResp struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBytes, &oaResp); err != nil || len(oaResp.Choices) == 0 {
+		return nil, malformedJSONError{err: fmt.Errorf("choices が空または不正です")}
+	}
+	content := extractJSONObject(oaResp.Choices[0].Message.Content)
+	var out RawExtraction
+	if err := json.Unmarshal([]byte(content), &out); err != nil {
+		return nil, malformedJSONError{err: err}
+	}
+	return &out, nil
+}
+
+func extractJSONObject(s string) string {
+	s = strings.TrimSpace(s)
+	// Strip markdown code fences if present
+	if strings.HasPrefix(s, "```") {
+		if idx := strings.Index(s, "\n"); idx >= 0 {
+			s = s[idx+1:]
+		}
+		s = strings.TrimSuffix(strings.TrimSpace(s), "```")
+		s = strings.TrimSpace(s)
+	}
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
+	if start >= 0 && end > start {
+		return s[start : end+1]
+	}
+	return s
+}

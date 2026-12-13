@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="28" fill="#0f766e"/>
+  <rect x="20" y="34" width="88" height="60" rx="10" fill="#ffffff"/>
+  <circle cx="20" cy="64" r="9" fill="#0f766e"/>
+  <circle cx="108" cy="64" r="9" fill="#0f766e"/>
+  <text x="64" y="75" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="34" fill="#0f766e">¥</text>
+</svg>
