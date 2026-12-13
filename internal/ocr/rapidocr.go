@@ -97,55 +97,83 @@ func NewRapidOCRProvider(cfg config.OCRConfig, httpClient *http.Client) *RapidOC
 	}
 }
 
+func (p *RapidOCRProvider) candidatePaths() []string {
+	var baseDirs []string
+	seen := make(map[string]bool)
+	addDir := func(d string) {
+		d = strings.TrimSpace(d)
+		if d == "" || seen[d] {
+			return
+		}
+		seen[d] = true
+		baseDirs = append(baseDirs, d)
+	}
+
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		addDir(filepath.Dir(exePath))
+	}
+	if layout, err := paths.Resolve(); err == nil {
+		addDir(layout.InstallDir)
+		addDir(layout.DataDir)
+	}
+
+	var out []string
+	for _, dir := range baseDirs {
+		if runtime.GOOS == "windows" {
+			out = append(out,
+				filepath.Join(dir, "venv", "Scripts", "python.exe"),
+				filepath.Join(dir, "venv", "bin", "python.exe"),
+				filepath.Join(dir, "ocr-venv", "Scripts", "python.exe"),
+				filepath.Join(dir, "python", "python.exe"),
+			)
+		} else {
+			out = append(out,
+				filepath.Join(dir, "venv", "bin", "python3"),
+				filepath.Join(dir, "venv", "bin", "python"),
+				filepath.Join(dir, "ocr-venv", "bin", "python3"),
+				filepath.Join(dir, "ocr-venv", "bin", "python"),
+				filepath.Join(dir, "python", "bin", "python3"),
+			)
+		}
+	}
+	return out
+}
+
 func (p *RapidOCRProvider) resolvePythonBin() string {
 	p.mu.RLock()
 	configured := p.pythonBin
 	p.mu.RUnlock()
 
+	// 1. Use explicitly configured python_bin ONLY if it actually exists on disk or PATH.
+	//    If it points to a stale/removed path, fall through to auto-detection in INSTALL_DIR/venv.
 	if configured != "" {
-		if _, err := os.Stat(configured); err == nil {
+		if st, err := os.Stat(configured); err == nil && !st.IsDir() {
 			return configured
 		}
 		if lp, err := exec.LookPath(configured); err == nil {
-			return lp
-		}
-		return configured
-	}
-
-	// 1. Prefer ocr-venv adjacent to the running Go binary (INSTALL_DIR/ocr-venv)
-	var baseDirs []string
-	if exePath, err := os.Executable(); err == nil && exePath != "" {
-		baseDirs = append(baseDirs, filepath.Dir(exePath))
-	}
-	if layout, err := paths.Resolve(); err == nil {
-		if layout.InstallDir != "" {
-			baseDirs = append(baseDirs, layout.InstallDir)
-		}
-		if layout.DataDir != "" {
-			baseDirs = append(baseDirs, layout.DataDir)
-		}
-	}
-
-	for _, dir := range baseDirs {
-		candidates := []string{
-			filepath.Join(dir, "ocr-venv", "Scripts", "python.exe"),
-			filepath.Join(dir, "ocr-venv", "bin", "python3"),
-			filepath.Join(dir, "ocr-venv", "bin", "python"),
-		}
-		for _, c := range candidates {
-			if st, err := os.Stat(c); err == nil && !st.IsDir() {
-				return c
+			if runtime.GOOS != "windows" || !strings.Contains(strings.ToLower(lp), "windowsapps") {
+				return lp
 			}
 		}
 	}
 
-	// Fallback to system Python on PATH
+	// 2. Prefer venv / ocr-venv / portable python adjacent to the running Go binary (INSTALL_DIR/venv)
+	for _, c := range p.candidatePaths() {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+
+	// 3. Fallback to system Python on PATH (ignore Windows Microsoft Store dummy stub)
 	names := []string{"python3", "python"}
 	if runtime.GOOS == "windows" {
 		names = []string{"python.exe", "python", "python3"}
 	}
 	for _, n := range names {
 		if lp, err := exec.LookPath(n); err == nil {
+			if runtime.GOOS == "windows" && strings.Contains(strings.ToLower(lp), "windowsapps") {
+				continue
+			}
 			return lp
 		}
 	}
@@ -220,7 +248,11 @@ func (p *RapidOCRProvider) CheckReady(ctx context.Context) (bool, string) {
 func (p *RapidOCRProvider) runCheck(ctx context.Context) (bool, string) {
 	pyBin := p.resolvePythonBin()
 	if pyBin == "" {
-		return false, "Python が見つかりません（setup.ps1 --setup-rapidocr を実行してください）"
+		hint := ""
+		if cands := p.candidatePaths(); len(cands) > 0 {
+			hint = fmt.Sprintf(" (期待パス例: %s)", cands[0])
+		}
+		return false, "Python が見つかりません" + hint + " — setup.ps1 --setup-rapidocr を実行してください"
 	}
 
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -257,7 +289,14 @@ func (p *RapidOCRProvider) runCheck(ctx context.Context) (bool, string) {
 		return false, resp.Error + "（setup.ps1 --setup-rapidocr を実行してください）"
 	}
 	if err != nil {
-		return false, fmt.Sprintf("RapidOCR 実行環境エラー (%s): setup.ps1 --setup-rapidocr を実行してください", filepath.Base(pyBin))
+		errSnippet := strings.TrimSpace(stderr.String())
+		if len(errSnippet) > 160 {
+			errSnippet = errSnippet[:160]
+		}
+		if errSnippet != "" {
+			return false, fmt.Sprintf("RapidOCR 実行エラー (%s): %s", pyBin, errSnippet)
+		}
+		return false, fmt.Sprintf("RapidOCR 実行エラー (%s): %v", pyBin, err)
 	}
 	return false, "RapidOCR の応答を解析できませんでした"
 }

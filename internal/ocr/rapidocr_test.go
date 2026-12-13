@@ -212,9 +212,9 @@ func TestRapidOCRAutoDetectAdjacentInstallDirVenv(t *testing.T) {
 	dataDir := filepath.Join(tmp, "data-otokuman")
 	var expectedPy string
 	if runtime.GOOS == "windows" {
-		expectedPy = filepath.Join(installDir, "ocr-venv", "Scripts", "python.exe")
+		expectedPy = filepath.Join(installDir, "venv", "Scripts", "python.exe")
 	} else {
-		expectedPy = filepath.Join(installDir, "ocr-venv", "bin", "python3")
+		expectedPy = filepath.Join(installDir, "venv", "bin", "python3")
 	}
 	if err := os.MkdirAll(filepath.Dir(expectedPy), 0o755); err != nil {
 		t.Fatal(err)
@@ -225,9 +225,20 @@ func TestRapidOCRAutoDetectAdjacentInstallDirVenv(t *testing.T) {
 	t.Setenv("OTOKUMAN_INSTALL_DIR", installDir)
 	t.Setenv("OTOKUMAN_DATA_DIR", dataDir)
 
+	// Case 1: python_bin empty -> auto-detect INSTALL_DIR/venv
 	rp := NewRapidOCRProvider(config.OCRConfig{Provider: "rapidocr"}, nil)
 	got := rp.resolvePythonBin()
 	if got != expectedPy {
-		t.Fatalf("resolvePythonBin() = %q, want %q (adjacent to Go binary in INSTALL_DIR)", got, expectedPy)
+		t.Fatalf("resolvePythonBin() = %q, want %q (adjacent to Go binary in INSTALL_DIR/venv)", got, expectedPy)
+	}
+
+	// Case 2: python_bin points to a stale/nonexistent path -> must still fall back to INSTALL_DIR/venv!
+	rpStale := NewRapidOCRProvider(config.OCRConfig{
+		Provider:  "rapidocr",
+		PythonBin: filepath.Join(tmp, "nonexistent", "python"),
+	}, nil)
+	gotStale := rpStale.resolvePythonBin()
+	if gotStale != expectedPy {
+		t.Fatalf("resolvePythonBin() with stale config = %q, want %q", gotStale, expectedPy)
 	}
 }

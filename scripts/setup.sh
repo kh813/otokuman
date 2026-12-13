@@ -5,7 +5,7 @@
 # INSTALL_DIR/ocr-venv に rapidocr-onnxruntime を自動構築します。
 set -euo pipefail
 
-SCRIPT_VERSION="v0.0.22"
+SCRIPT_VERSION="v0.0.23"
 PY_STANDALONE_TAG="20261211"
 PY_STANDALONE_VER="3.12.16"
 PY_RELEASE_BASE="https://github.com/astral-sh/python-build-standalone/releases/download/${PY_STANDALONE_TAG}"
@@ -151,7 +151,7 @@ if [ "$SHOW_STATUS" -eq 1 ]; then
   echo "  INSTALL_DIR     : $INSTALL_DIR"
   echo "  DATA_DIR        : $DATA_DIR"
   echo "  ポータブルPython : $([ -x "$INSTALL_DIR/python/bin/python3" ] && echo "導入済 ($INSTALL_DIR/python/bin/python3)" || echo "未導入")"
-  echo "  OCR venv        : $([ -x "$INSTALL_DIR/ocr-venv/bin/python3" ] && echo "導入済 ($INSTALL_DIR/ocr-venv/bin/python3)" || echo "未導入")"
+  echo "  アプリ venv      : $([ -x "$INSTALL_DIR/venv/bin/python3" ] && echo "導入済 ($INSTALL_DIR/venv/bin/python3)" || echo "未導入")"
   echo "  config.yaml     : $([ -f "$DATA_DIR/config.yaml" ] && echo "存在 ($DATA_DIR/config.yaml)" || echo "未作成")"
   echo "------------------------------------------------------------------------------"
   exit 0
@@ -239,61 +239,85 @@ with open(cfg_path, "w", encoding="utf-8", newline="\n") as f:
 PY
 }
 
+find_usable_system_python() {
+  local cand
+  for cand in python3.12 python3.11 python3.10 python3.13 python3; do
+    if command -v "$cand" >/dev/null 2>&1; then
+      local py_path
+      py_path="$(command -v "$cand")"
+      # Require Python 3.9..3.13 with working venv & ensurepip (macOS/Linux default Python reuse)
+      if "$py_path" -c 'import sys, venv, ensurepip; assert (3, 9) <= sys.version_info[:2] <= (3, 13)' >/dev/null 2>&1; then
+        printf '%s' "$py_path"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 setup_rapidocr() {
   local asset url_tar url_sums tmp_dir tar_path sums_path expected_hash actual_hash
   local portable_py="$INSTALL_DIR/python/bin/python3"
-  local venv_dir="$INSTALL_DIR/ocr-venv"
+  local venv_dir="$INSTALL_DIR/venv"
   local venv_py="$venv_dir/bin/python3"
   local cfg_path="$DATA_DIR/config.yaml"
+  local base_py=""
 
-  asset="$(resolve_standalone_asset)"
-  url_tar="${PY_RELEASE_BASE}/${asset/+/%2B}"
-  url_sums="${PY_RELEASE_BASE}/SHA256SUMS"
-
-  log_info "ポータブル Python ($PY_STANDALONE_VER) + venv + rapidocr-onnxruntime を $INSTALL_DIR へセットアップします..."
+  log_info "専用 venv ($venv_dir) + rapidocr-onnxruntime を Go バイナリと同階層 ($INSTALL_DIR) へセットアップします..."
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "DryRun: $asset を $INSTALL_DIR/python へ展開し、$venv_dir に rapidocr-onnxruntime をインストールして $cfg_path を更新します。"
+    echo "DryRun: 既存 Python 3（またはポータブル Python）を用いて $venv_dir に rapidocr-onnxruntime をインストールし、$cfg_path を更新します。"
     return 0
   fi
 
   mkdir -p "$INSTALL_DIR" "$DATA_DIR"
 
-  if [ ! -x "$portable_py" ]; then
-    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/otokuman-py.XXXXXX")"
-    trap 'rm -rf "${tmp_dir:-}"' RETURN
-    tar_path="$tmp_dir/$asset"
-    sums_path="$tmp_dir/SHA256SUMS"
-
-    log_info "ポータブル Python バイナリをダウンロードします ($asset)..."
-    curl -fsSL -o "$sums_path" "$url_sums"
-    curl -fsSL -o "$tar_path" "$url_tar"
-
-    expected_hash="$(awk -v f="$asset" '$2 == f {print tolower($1); exit}' "$sums_path")"
-    if [ -z "$expected_hash" ]; then
-      echo "SHA256SUMS に $asset のハッシュが見つかりません。" >&2
-      return 1
-    fi
-    actual_hash="$(sha256_file "$tar_path")"
-    if [ "$actual_hash" != "$expected_hash" ]; then
-      echo "SHA-256 チェックサムが一致しません (expected=$expected_hash actual=$actual_hash)" >&2
-      return 1
-    fi
-    log_info "SHA-256 検証 OK ($asset)"
-
-    rm -rf "$INSTALL_DIR/python"
-    tar -xzf "$tar_path" -C "$INSTALL_DIR"
-    if [ ! -x "$portable_py" ]; then
-      echo "ポータブル Python の展開後に $portable_py が見つかりません。" >&2
-      return 1
-    fi
-    log_info "ポータブル Python を展開しました: $portable_py"
+  # On macOS / Linux, reuse an installed system Python 3 (3.9-3.13 with venv+ensurepip) when available;
+  # otherwise automatically fall back to downloading standalone portable Python into INSTALL_DIR/python.
+  if [ -x "$venv_py" ]; then
+    log_info "既存の専用 venv を利用します: $venv_py"
   else
-    log_info "ポータブル Python は導入済みです: $portable_py"
-  fi
+    if base_py="$(find_usable_system_python)"; then
+      log_info "システム導入済みの Python を活用します: $base_py"
+    elif [ -x "$portable_py" ]; then
+      base_py="$portable_py"
+      log_info "ポータブル Python を利用します: $portable_py"
+    else
+      asset="$(resolve_standalone_asset)"
+      url_tar="${PY_RELEASE_BASE}/${asset/+/%2B}"
+      url_sums="${PY_RELEASE_BASE}/SHA256SUMS"
+      tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/otokuman-py.XXXXXX")"
+      trap 'rm -rf "${tmp_dir:-}"' RETURN
+      tar_path="$tmp_dir/$asset"
+      sums_path="$tmp_dir/SHA256SUMS"
 
-  if [ ! -x "$venv_py" ]; then
+      log_info "利用可能なシステム Python がないためポータブル Python ($PY_STANDALONE_VER) をダウンロードします ($asset)..."
+      curl -fsSL -o "$sums_path" "$url_sums"
+      curl -fsSL -o "$tar_path" "$url_tar"
+
+      expected_hash="$(awk -v f="$asset" '$2 == f {print tolower($1); exit}' "$sums_path")"
+      if [ -z "$expected_hash" ]; then
+        echo "SHA256SUMS に $asset のハッシュが見つかりません。" >&2
+        return 1
+      fi
+      actual_hash="$(sha256_file "$tar_path")"
+      if [ "$actual_hash" != "$expected_hash" ]; then
+        echo "SHA-256 チェックサムが一致しません (expected=$expected_hash actual=$actual_hash)" >&2
+        return 1
+      fi
+      log_info "SHA-256 検証 OK ($asset)"
+
+      rm -rf "$INSTALL_DIR/python"
+      tar -xzf "$tar_path" -C "$INSTALL_DIR"
+      if [ ! -x "$portable_py" ]; then
+        echo "ポータブル Python の展開後に $portable_py が見つかりません。" >&2
+        return 1
+      fi
+      base_py="$portable_py"
+      log_info "ポータブル Python を展開しました: $portable_py"
+    fi
+
     log_info "専用 venv ($venv_dir) を作成します..."
-    "$portable_py" -m venv "$venv_dir"
+    "$base_py" -m venv "$venv_dir"
   fi
 
   log_info "rapidocr-onnxruntime をインストールします..."

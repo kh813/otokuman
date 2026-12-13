@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.0.23 (2026-12-13)
+
+- アプリ専用 Python 仮想環境パスを分かりやすい **`INSTALL_DIR/venv`**（Windows: `venv\Scripts\python.exe`、macOS/Linux: `venv/bin/python3`）に統一（旧 `ocr-venv` とも自動互換）
+- Windows `scripts/setup.ps1 --setup-rapidocr` で、`INSTALL_DIR\python` と `INSTALL_DIR\venv` に `icacls ... /T` で再帰的に `LocalService` 実行権限を付与するよう修正（Windows サービス実行時の権限起因エラーを解消）
+- `internal/ocr/rapidocr.go` で `config.yaml` に古い存在しない `python_bin` が残っていても自動的に `INSTALL_DIR/venv` へフォールバック探索するよう修正し、未検出時は期待パスを明示
+- macOS / Linux の `scripts/setup.sh` はシステムに導入済みの Python 3 (`3.9〜3.13` + `venv`) を優先活用して即座に `INSTALL_DIR/venv` を構築し、未導入・不足時のみポータブル Python を自動フォールバック取得するよう最適化
+
 ## v0.0.22 (2026-12-13)
 
 - **インストール不要のポータブル Python 3.12 (`astral-sh/python-build-standalone`) 方式へ刷新（Windows / macOS / Linux 全対応）**:

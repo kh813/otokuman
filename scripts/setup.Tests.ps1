@@ -373,13 +373,13 @@ timezone: "Asia/Tokyo"
         Assert-Equal 0 $e2eRes.ExitCode "Windows 実機 E2E: setup.ps1 --setup-rapidocr --skip-ollama -SkipService が exit 0 で完了すること (out=$($e2eRes.Output))"
 
         $portablePy = Join-Path $e2eInstall "python\python.exe"
-        $venvPy = Join-Path $e2eInstall "ocr-venv\Scripts\python.exe"
+        $venvPy = Join-Path $e2eInstall "venv\Scripts\python.exe"
         Assert-True (Test-Path $portablePy) "ポータブル Python が INSTALL_DIR\python\python.exe に展開されていること"
-        Assert-True (Test-Path $venvPy) "専用 venv が INSTALL_DIR\ocr-venv\Scripts\python.exe に作成されていること"
+        Assert-True (Test-Path $venvPy) "専用 venv が INSTALL_DIR\venv\Scripts\python.exe に作成されていること"
 
         $e2eCfgAfter = Get-Content -Path $e2eCfg -Raw -Encoding UTF8
         Assert-True ($e2eCfgAfter -match 'provider:\s*rapidocr') "config.yaml の ocr.provider が rapidocr に更新されていること"
-        Assert-True ($e2eCfgAfter -match 'ocr-venv\\Scripts\\python\.exe') "config.yaml の ocr.python_bin が INSTALL_DIR\ocr-venv を指していること"
+        Assert-True ($e2eCfgAfter -match 'venv\\Scripts\\python\.exe') "config.yaml の ocr.python_bin が INSTALL_DIR\venv を指していること"
 
         if (Test-Path $venvPy) {
             # Generate a real PNG test image and run rapidocr_extract.py end-to-end

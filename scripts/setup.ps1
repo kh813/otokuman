@@ -58,7 +58,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.22"
+$ScriptVersion = "v0.0.23"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -1290,7 +1290,7 @@ function Install-PortablePython {
 function Invoke-RapidOcrSetup {
     param([string]$CfgPath)
     $pyDir = Join-Path $InstallDir "python"
-    $venvDir = Join-Path $InstallDir "ocr-venv"
+    $venvDir = Join-Path $InstallDir "venv"
     $venvPy = Join-Path $venvDir "Scripts\python.exe"
 
     Write-SetupLog "INFO" "ポータブル Python + venv + rapidocr-onnxruntime を Go バイナリと同階層 ($InstallDir) へセットアップします..."
@@ -1333,11 +1333,11 @@ function Invoke-RapidOcrSetup {
     }
     Write-SetupLog "INFO" "rapidocr-onnxruntime 動作確認 OK"
 
-    # Grant service account read/execute on INSTALL_DIR\python and INSTALL_DIR\ocr-venv
+    # Recursively grant service account read/execute (/T) so LocalService can always execute python.exe & ONNX models
     foreach ($aclDir in @($pyDir, $venvDir)) {
         if (Test-Path $aclDir) {
             try {
-                icacls $aclDir /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" | Out-Null
+                icacls $aclDir /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" /T /Q | Out-Null
             } catch {}
         }
     }
