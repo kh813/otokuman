@@ -337,11 +337,76 @@ server:
     Assert-True ($cfgNoModelAfter -match 'model:\s*"gemma3:4b"') "Set-ConfigOcrModel: 追記された ocr.model が保存されること"
 
     # Set-ConfigOcrProvider (rapidocr + Windows path in single quotes)
-    $setProvOk = Set-ConfigOcrProvider -CfgPath $cfgNoModel -ProviderName "rapidocr" -PythonBinPath "C:\ProgramData\otokuman\ocr-venv\Scripts\python.exe"
+    $setProvOk = Set-ConfigOcrProvider -CfgPath $cfgNoModel -ProviderName "rapidocr" -PythonBinPath "C:\Program Files\otokuman\ocr-venv\Scripts\python.exe"
     Assert-True $setProvOk "Set-ConfigOcrProvider: rapidocr 設定に成功すること"
     $cfgProvAfter = Get-Content -Path $cfgNoModel -Raw -Encoding UTF8
     Assert-True ($cfgProvAfter -match 'provider:\s*rapidocr') "Set-ConfigOcrProvider: provider が rapidocr に書き換わること"
-    Assert-True ($cfgProvAfter -match "python_bin:\s*'C:\\ProgramData\\otokuman\\ocr-venv\\Scripts\\python\.exe'") "Set-ConfigOcrProvider: python_bin が安全なシングルクォートで保存されること"
+    Assert-True ($cfgProvAfter -match "python_bin:\s*'C:\\Program Files\\otokuman\\ocr-venv\\Scripts\\python\.exe'") "Set-ConfigOcrProvider: python_bin が安全なシングルクォートで保存されること"
+
+    # ------------------------------------------------------------------
+    # 6. 実機 E2E テスト (Windows): ポータブル Python ダウンロード -> INSTALL_DIR\python 展開
+    #    -> INSTALL_DIR\ocr-venv 作成 -> rapidocr-onnxruntime 導入 -> 実画像推論 -> otokuman.exe check
+    # ------------------------------------------------------------------
+    if ($isAdminNow -and $env:OTOKUMAN_SKIP_RAPIDOCR_E2E -ne "1") {
+        Write-Host "`n[6] 実機 E2E テスト: ポータブル Python + venv + rapidocr-onnxruntime + Go バイナリ連携"
+        $e2eInstall = Join-Path $tmpRoot "e2e-install-otokuman"
+        $e2eData = Join-Path $tmpRoot "e2e-data-otokuman"
+        New-Item -ItemType Directory -Path $e2eInstall -Force | Out-Null
+        New-Item -ItemType Directory -Path $e2eData -Force | Out-Null
+        if ($BuiltWebappExe -and (Test-Path $BuiltWebappExe)) {
+            Copy-Item -Path $BuiltWebappExe -Destination (Join-Path $e2eInstall "otokuman.exe") -Force
+        }
+        $e2eCfg = Join-Path $e2eData "config.yaml"
+        Set-Content -Path $e2eCfg -Encoding UTF8 -Value @"
+server:
+  listen: "127.0.0.1:18080"
+auth:
+  mode: none
+ocr:
+  provider: ollama
+  base_url: "http://127.0.0.1:11434"
+  model: ""
+  python_bin: ""
+timezone: "Asia/Tokyo"
+"@
+        $e2eRes = Invoke-SetupCommand "--setup-rapidocr --skip-ollama -SkipService -InstallDir '$e2eInstall' -DataDir '$e2eData'"
+        Assert-Equal 0 $e2eRes.ExitCode "Windows 実機 E2E: setup.ps1 --setup-rapidocr --skip-ollama -SkipService が exit 0 で完了すること (out=$($e2eRes.Output))"
+
+        $portablePy = Join-Path $e2eInstall "python\python.exe"
+        $venvPy = Join-Path $e2eInstall "ocr-venv\Scripts\python.exe"
+        Assert-True (Test-Path $portablePy) "ポータブル Python が INSTALL_DIR\python\python.exe に展開されていること"
+        Assert-True (Test-Path $venvPy) "専用 venv が INSTALL_DIR\ocr-venv\Scripts\python.exe に作成されていること"
+
+        $e2eCfgAfter = Get-Content -Path $e2eCfg -Raw -Encoding UTF8
+        Assert-True ($e2eCfgAfter -match 'provider:\s*rapidocr') "config.yaml の ocr.provider が rapidocr に更新されていること"
+        Assert-True ($e2eCfgAfter -match 'ocr-venv\\Scripts\\python\.exe') "config.yaml の ocr.python_bin が INSTALL_DIR\ocr-venv を指していること"
+
+        if (Test-Path $venvPy) {
+            # Generate a real PNG test image and run rapidocr_extract.py end-to-end
+            $testPng = Join-Path $tmpRoot "test_voucher.png"
+            $extractPy = Join-Path (Split-Path -Parent $PSScriptRoot) "internal\ocr\rapidocr_extract.py"
+            & $venvPy -c "import struct,zlib,sys; w,h=200,80; raw=b''.join(b'\x00'+b'\xff\xff\xff'*w for _ in range(h)); ch=lambda t,d: struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff); open(sys.argv[1],'wb').write(b'\x89PNG\r\n\x1a\n'+ch(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+ch(b'IDAT',zlib.compress(raw))+ch(b'IEND',b''))" $testPng
+            $infOut = (& $venvPy -X utf8 $extractPy $testPng 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0 -and $infOut -match '"ok":\s*true') "Windows 実機 E2E: rapidocr_extract.py が実画像に対して推論成功 (ok: true) を返すこと (out=$infOut)"
+        }
+
+        $e2eWeb = Join-Path $e2eInstall "otokuman.exe"
+        if (Test-Path $e2eWeb) {
+            $prevInst = $env:OTOKUMAN_INSTALL_DIR
+            $prevData = $env:OTOKUMAN_DATA_DIR
+            $env:OTOKUMAN_INSTALL_DIR = $e2eInstall
+            $env:OTOKUMAN_DATA_DIR = $e2eData
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $false }
+            $goChk = (& $e2eWeb check 2>&1 | Out-String)
+            $ErrorActionPreference = $prevEAP
+            if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $true }
+            $env:OTOKUMAN_INSTALL_DIR = $prevInst
+            $env:OTOKUMAN_DATA_DIR = $prevData
+            Assert-True ($goChk -match '\[OK\] OCR.*rapidocr_onnxruntime') "Windows 実機 E2E: Go バイナリ (otokuman.exe check) がポータブル RapidOCR を [OK] と認識すること (out=$goChk)"
+        }
+    }
 
     # Parse-OtokumanVersionString
     Assert-Equal "v0.0.15" (Parse-OtokumanVersionString "otokuman v0.0.15 (commit: abc1234, built: 2026-12-13T00:00:00Z)") "Parse-OtokumanVersionString: 標準出力からバージョン抽出"

@@ -48,6 +48,8 @@ param(
     [string]$BinarySourceDir = "",
     [Alias('-skip-ollama', 'skip-ollama')]
     [switch]$SkipOllama,
+    [Alias('-skip-service', 'skip-service')]
+    [switch]$SkipService,
     [switch]$ForcePurgeConfirm,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$UnknownArgs
@@ -56,7 +58,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.21"
+$ScriptVersion = "v0.0.22"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -112,6 +114,7 @@ function Resolve-SetupArguments {
         SetupOcr      = [bool]$SetupOcr
         SetupRapidOcr = [bool]$SetupRapidOcr
         SkipOllama    = [bool]$SkipOllama
+        SkipService   = [bool]$SkipService
         Restart       = [bool]$Restart
         Start         = [bool]$Start
         Stop          = [bool]$Stop
@@ -164,6 +167,8 @@ function Resolve-SetupArguments {
                 "-setup-rapidocr"  { $result.SetupRapidOcr = $true }
                 "--skip-ollama"    { $result.SkipOllama = $true }
                 "-skip-ollama"     { $result.SkipOllama = $true }
+                "--skip-service"   { $result.SkipService = $true }
+                "-skip-service"    { $result.SkipService = $true }
                 "help"            { $result.Help = $true }
                 "--help"          { $result.Help = $true }
                 "-help"           { $result.Help = $true }
@@ -1214,47 +1219,97 @@ function Set-ConfigOcrProvider {
     return $setProv
 }
 
+function Install-PortablePython {
+    param([string]$TargetInstallDir)
+    $pyDir = Join-Path $TargetInstallDir "python"
+    $pyExe = Join-Path $pyDir "python.exe"
+    if (Test-Path $pyExe) {
+        Write-SetupLog "INFO" "ポータブル Python は導入済みです: $pyExe"
+        return $pyExe
+    }
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $pyTag = "20261211"
+    $pyVer = "3.12.16"
+    $asset = "cpython-$pyVer+$pyTag-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+    $baseUrl = "https://github.com/astral-sh/python-build-standalone/releases/download/$pyTag"
+    $tarUrl = "$baseUrl/cpython-$pyVer%2B$pyTag-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+    $sumsUrl = "$baseUrl/SHA256SUMS"
+
+    if (-not (Test-Path $TargetInstallDir)) {
+        New-Item -ItemType Directory -Path $TargetInstallDir -Force | Out-Null
+    }
+
+    $tmpDir = Join-Path $env:TEMP ("otokuman-py-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    try {
+        $sumsPath = Join-Path $tmpDir "SHA256SUMS"
+        $tarPath = Join-Path $tmpDir $asset
+        $headers = @{ "User-Agent" = "otokuman-setup" }
+        Write-SetupLog "INFO" "インストール不要のポータブル Python ($pyVer) をダウンロードします ($asset)..."
+        $prevProg = $ProgressPreference
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -Headers $headers -UseBasicParsing
+        Invoke-WebRequest -Uri $tarUrl -OutFile $tarPath -Headers $headers -UseBasicParsing
+        $ProgressPreference = $prevProg
+
+        $sumLine = @(Get-Content $sumsPath) | Where-Object { $_ -match ([regex]::Escape($asset) + '\s*$') } | Select-Object -First 1
+        if (-not $sumLine) {
+            throw "SHA256SUMS に $asset のハッシュが見つかりません。"
+        }
+        $expectedHash = ($sumLine -split '\s+')[0].ToLowerInvariant()
+        $actualHash = (Get-FileHash -Path $tarPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -ne $expectedHash) {
+            throw "ポータブル Python の SHA-256 チェックサムが一致しません (expected=$expectedHash actual=$actualHash)"
+        }
+        Write-SetupLog "INFO" "ポータブル Python SHA-256 検証 OK"
+
+        if (Test-Path $pyDir) {
+            Remove-Item -Path $pyDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        $tarExe = Get-Command tar.exe -ErrorAction SilentlyContinue
+        if (-not $tarExe) {
+            throw "tar.exe が見つかりません（Windows 10/11 標準の tar.exe が必要です）。"
+        }
+        $prevTarEAP = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & $tarExe.Source -xzf $tarPath -C $TargetInstallDir
+        $tarExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevTarEAP
+        if ($tarExit -ne 0 -or -not (Test-Path $pyExe)) {
+            throw "ポータブル Python の展開に失敗しました (exit code: $tarExit, expected: $pyExe)"
+        }
+        Write-SetupLog "INFO" "ポータブル Python を展開しました: $pyExe"
+        return $pyExe
+    } finally {
+        Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-RapidOcrSetup {
     param([string]$CfgPath)
-    $venvDir = Join-Path $DataDir "ocr-venv"
+    $pyDir = Join-Path $InstallDir "python"
+    $venvDir = Join-Path $InstallDir "ocr-venv"
     $venvPy = Join-Path $venvDir "Scripts\python.exe"
 
-    Write-SetupLog "INFO" "高速ローカル OCR (Python rapidocr-onnxruntime / 約50MB・1〜3秒で文字起こし) をセットアップします..."
+    Write-SetupLog "INFO" "ポータブル Python + venv + rapidocr-onnxruntime を Go バイナリと同階層 ($InstallDir) へセットアップします..."
     if ($WhatIfPreference) {
-        Write-Host "WhatIf: Python 環境を確認・導入し、$venvDir に rapidocr-onnxruntime をインストールして $CfgPath の ocr.provider=rapidocr を設定します。"
+        Write-Host "WhatIf: ポータブル Python を $pyDir に展開し、$venvDir に rapidocr-onnxruntime をインストールして $CfgPath の ocr.provider=rapidocr を設定します。"
         return
     }
 
-    $sysPy = Find-SystemPythonExe
-    if (-not $sysPy) {
-        Write-SetupLog "INFO" "Python が未導入のため winget で Python 3.12 を自動導入します..."
-        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            throw "Python および winget が見つかりません。https://www.python.org/downloads/ から Python 3.12 をインストールしてから再実行してください。"
-        }
-        winget install --id Python.Python.3.12 --scope machine --silent --accept-package-agreements --accept-source-agreements
-        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) {
-            winget install --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements
-        }
-        $sysPy = Find-SystemPythonExe
-        if (-not $sysPy) {
-            throw "Python 3.12 の導入後に python.exe を検出できませんでした。PowerShell を開き直して再実行してください。"
-        }
-    }
-    Write-SetupLog "INFO" "使用する Python: $sysPy"
-
-    # Ensure service account can read/execute the base Python installation directory
-    $basePyDir = Split-Path -Parent $sysPy
-    if ($basePyDir -and (Test-Path $basePyDir)) {
-        try {
-            icacls $basePyDir /grant "${ServiceAccount}:(OI)(CI)RX" | Out-Null
-        } catch {}
-    }
+    $portablePy = Install-PortablePython -TargetInstallDir $InstallDir
 
     if (-not (Test-Path $venvPy)) {
         Write-SetupLog "INFO" "専用仮想環境 ($venvDir) を作成します..."
-        & $sysPy -m venv $venvDir
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) {
-            throw "Python 仮想環境 ($venvDir) の作成に失敗しました (exit code: $LASTEXITCODE)。"
+        $prevVenvEAP = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & $portablePy -m venv $venvDir
+        $venvExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevVenvEAP
+        if ($venvExit -ne 0 -or -not (Test-Path $venvPy)) {
+            throw "Python 仮想環境 ($venvDir) の作成に失敗しました (exit code: $venvExit)。"
         }
     }
 
@@ -1270,7 +1325,7 @@ function Invoke-RapidOcrSetup {
 
     $prevChkEAP = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $chk = (& $venvPy -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; print('RAPIDOCR_OK')" 2>&1 | Out-String).Trim()
+    $chk = (& $venvPy -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('RAPIDOCR_OK')" 2>&1 | Out-String).Trim()
     $chkExit = $LASTEXITCODE
     $ErrorActionPreference = $prevChkEAP
     if ($chkExit -ne 0 -or $chk -notmatch 'RAPIDOCR_OK') {
@@ -1278,11 +1333,20 @@ function Invoke-RapidOcrSetup {
     }
     Write-SetupLog "INFO" "rapidocr-onnxruntime 動作確認 OK"
 
-    icacls $venvDir /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" | Out-Null
+    # Grant service account read/execute on INSTALL_DIR\python and INSTALL_DIR\ocr-venv
+    foreach ($aclDir in @($pyDir, $venvDir)) {
+        if (Test-Path $aclDir) {
+            try {
+                icacls $aclDir /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" | Out-Null
+            } catch {}
+        }
+    }
 
     if (-not (Test-Path $CfgPath)) {
         $installedWeb = Join-Path $InstallDir "otokuman.exe"
         if (Test-Path $installedWeb) {
+            $env:OTOKUMAN_INSTALL_DIR = $InstallDir
+            $env:OTOKUMAN_DATA_DIR = $DataDir
             & $installedWeb check | Out-Null
         }
     }
@@ -1378,6 +1442,7 @@ $ResetConfig   = $resolved.ResetConfig
 $SetupOcr      = $resolved.SetupOcr
 $SetupRapidOcr = $resolved.SetupRapidOcr
 $SkipOllama    = $resolved.SkipOllama
+$SkipService   = $resolved.SkipService
 $Restart       = $resolved.Restart
 $Start         = $resolved.Start
 $Stop          = $resolved.Stop
@@ -1678,9 +1743,14 @@ if ($SetupRapidOcr -and (-not $Uninstall)) {
 
     $installedWeb = Join-Path $InstallDir "otokuman.exe"
     if ((Test-Path $installedWeb) -and -not $WhatIfPreference) {
+        $env:OTOKUMAN_INSTALL_DIR = $InstallDir
+        $env:OTOKUMAN_DATA_DIR = $DataDir
+        $prevWChk = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
         & $installedWeb check
+        $ErrorActionPreference = $prevWChk
     }
-    if (-not $WhatIfPreference) {
+    if (-not $WhatIfPreference -and -not $SkipService) {
         Write-SetupLog "INFO" "RapidOCR 設定反映のためサービスを再起動します..."
         Restart-OtokumanServices -CfgPath $cfgPath
         [void](Show-VersionSummary -CfgPath $cfgPath)

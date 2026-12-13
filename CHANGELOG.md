@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.0.22 (2026-12-13)
+
+- **インストール不要のポータブル Python 3.12 (`astral-sh/python-build-standalone`) 方式へ刷新（Windows / macOS / Linux 全対応）**:
+  - システムへの Python インストール（`winget` 等）に一切依存せず、Go バイナリと同じ `INSTALL_DIR` 配下へポータブル Python (`INSTALL_DIR/python`) を SHA-256 検証付きでダウンロード・展開し、同階層に専用 venv (`INSTALL_DIR/ocr-venv`) を作成して `rapidocr-onnxruntime` を導入
+  - Go バイナリ (`internal/ocr/rapidocr.go`) も自身の配置先ディレクトリと同階層の `ocr-venv` を最優先で自動検出するよう改善（Windows の `LocalService` 権限トラブルも根絶）
+  - macOS / Linux 向けセットアップスクリプト `scripts/setup.sh` を追加し、macOS / Linux 配布 ZIP に同梱
+- **3 OS 実機 E2E テストスイートを構築**:
+  - `scripts/setup_sh_test.sh`（macOS ローカル & Linux CI でポータブル Python ダウンロード→展開→venv→`rapidocr-onnxruntime`→実画像推論→`otokuman check` まで実機検証）
+  - `scripts/setup.Tests.ps1`（Windows CI でポータブル Python ダウンロード→展開→venv→`rapidocr-onnxruntime`→実画像推論→`otokuman.exe check` まで実機検証）
+
 ## v0.0.21 (2026-12-13)
 
 - `scripts/setup.ps1` の引数解析を対話 PowerShell 5.1 プロンプトおよび複数の GNU 風 `--...` オプション併用（例: `--setup-rapidocr --skip-ollama`, `--force-upgrade --reset-config`）へ完全対応し、エラーメッセージに実行中 `setup.ps1` のバージョンとパスを表示するよう改善

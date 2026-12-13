@@ -1,0 +1,334 @@
+#!/usr/bin/env bash
+# scripts/setup.sh
+# otokuman macOS / Linux セットアップ＆ポータブル Python RapidOCR 環境構築スクリプト
+# Go バイナリと同じ INSTALL_DIR 配下にインストール不要のスタンドアロン Python を展開し、
+# INSTALL_DIR/ocr-venv に rapidocr-onnxruntime を自動構築します。
+set -euo pipefail
+
+SCRIPT_VERSION="v0.0.22"
+PY_STANDALONE_TAG="20261211"
+PY_STANDALONE_VER="3.12.16"
+PY_RELEASE_BASE="https://github.com/astral-sh/python-build-standalone/releases/download/${PY_STANDALONE_TAG}"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DEFAULT_INSTALL_DIR="${OTOKUMAN_INSTALL_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+DEFAULT_DATA_DIR="${OTOKUMAN_DATA_DIR:-$HOME/.otokuman}"
+
+INSTALL_DIR="$DEFAULT_INSTALL_DIR"
+DATA_DIR="$DEFAULT_DATA_DIR"
+SETUP_RAPIDOCR=0
+SETUP_OCR=0
+SKIP_OLLAMA=0
+SKIP_SERVICE=0
+DRY_RUN=0
+SHOW_STATUS=0
+SHOW_VERSION=0
+SHOW_HELP=0
+OCR_MODEL=""
+
+usage() {
+  cat << EOF
+
+otokuman setup.sh ($SCRIPT_VERSION) 有効なオプション一覧 (macOS / Linux):
+  --setup-rapidocr        Go バイナリと同じディレクトリにポータブル Python + venv + rapidocr-onnxruntime を導入
+  --setup-ocr             Ollama 推奨モデルの設定ガイド・導入
+  --ocr-model <名前>      併用する Ollama テキスト分析モデル名を指定 (例: qwen2.5:3b)
+  --skip-ollama           Ollama モデル取得をスキップ（RapidOCR 単体で導入）
+  --skip-service          サービス再起動をスキップ
+  --install-dir <パス>    Go バイナリおよびポータブル Python の配置先 (既定: $DEFAULT_INSTALL_DIR)
+  --data-dir <パス>       設定・DB・画像ディレクトリ (既定: $DEFAULT_DATA_DIR)
+  --status                現在の配置・Python・OCR 設定状態を表示
+  --version               setup.sh と otokuman バイナリのバージョンを表示
+  --dry-run               変更を行わず実行予定内容のみ表示
+  --help                  このヘルプを表示
+
+EOF
+}
+
+fail_opt() {
+  printf '【エラー】(setup.sh %s) %s\n' "$SCRIPT_VERSION" "$1" >&2
+  usage >&2
+  exit 2
+}
+
+log_info() {
+  printf '[%s] [INFO] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1"
+}
+
+log_warn() {
+  printf '[%s] [WARN] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" >&2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --setup-rapidocr|setup-rapidocr)
+      SETUP_RAPIDOCR=1
+      shift
+      ;;
+    --setup-ocr|setup-ocr)
+      SETUP_OCR=1
+      shift
+      ;;
+    --skip-ollama)
+      SKIP_OLLAMA=1
+      shift
+      ;;
+    --skip-service)
+      SKIP_SERVICE=1
+      shift
+      ;;
+    --dry-run|--whatif|-WhatIf)
+      DRY_RUN=1
+      shift
+      ;;
+    --status|status)
+      SHOW_STATUS=1
+      shift
+      ;;
+    --version|version)
+      SHOW_VERSION=1
+      shift
+      ;;
+    --help|-h|help)
+      SHOW_HELP=1
+      shift
+      ;;
+    --install-dir)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        fail_opt "--install-dir の後にパスを指定してください。"
+      fi
+      INSTALL_DIR="$2"
+      shift 2
+      ;;
+    --data-dir)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        fail_opt "--data-dir の後にパスを指定してください。"
+      fi
+      DATA_DIR="$2"
+      shift 2
+      ;;
+    --ocr-model)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        fail_opt "--ocr-model の後にモデル名を指定してください。"
+      fi
+      OCR_MODEL="$2"
+      shift 2
+      ;;
+    *)
+      fail_opt "無効なオプションまたは不明な引数が指定されました: $1"
+      ;;
+  esac
+done
+
+# Validate conflicting combinations
+if [ "$SETUP_RAPIDOCR" -eq 1 ] && [ "$SETUP_OCR" -eq 1 ]; then
+  fail_opt "--setup-rapidocr と --setup-ocr は同時に指定できません。"
+fi
+if [ "$SHOW_STATUS" -eq 1 ] && { [ "$SETUP_RAPIDOCR" -eq 1 ] || [ "$SETUP_OCR" -eq 1 ]; }; then
+  fail_opt "--status と --setup-rapidocr / --setup-ocr は同時に指定できません。"
+fi
+if [ "$SKIP_OLLAMA" -eq 1 ] && { [ "$SETUP_OCR" -eq 1 ] || [ -n "$OCR_MODEL" ]; }; then
+  fail_opt "--skip-ollama と --setup-ocr / --ocr-model は同時に指定できません。"
+fi
+
+if [ "$SHOW_HELP" -eq 1 ]; then
+  usage
+  exit 0
+fi
+
+if [ "$SHOW_VERSION" -eq 1 ]; then
+  echo "setup.sh : $SCRIPT_VERSION"
+  if [ -x "$INSTALL_DIR/otokuman" ]; then
+    echo "otokuman : $("$INSTALL_DIR/otokuman" version 2>/dev/null || echo '(取得失敗)')"
+  else
+    echo "otokuman : (未導入: $INSTALL_DIR/otokuman)"
+  fi
+  exit 0
+fi
+
+if [ "$SHOW_STATUS" -eq 1 ]; then
+  echo "---------------- otokuman 環境状況 (setup.sh $SCRIPT_VERSION) ----------------"
+  echo "  INSTALL_DIR     : $INSTALL_DIR"
+  echo "  DATA_DIR        : $DATA_DIR"
+  echo "  ポータブルPython : $([ -x "$INSTALL_DIR/python/bin/python3" ] && echo "導入済 ($INSTALL_DIR/python/bin/python3)" || echo "未導入")"
+  echo "  OCR venv        : $([ -x "$INSTALL_DIR/ocr-venv/bin/python3" ] && echo "導入済 ($INSTALL_DIR/ocr-venv/bin/python3)" || echo "未導入")"
+  echo "  config.yaml     : $([ -f "$DATA_DIR/config.yaml" ] && echo "存在 ($DATA_DIR/config.yaml)" || echo "未作成")"
+  echo "------------------------------------------------------------------------------"
+  exit 0
+fi
+
+resolve_standalone_asset() {
+  local os_name arch_name triple
+  os_name="$(uname -s)"
+  arch_name="$(uname -m)"
+  case "${os_name}:${arch_name}" in
+    Darwin:arm64)          triple="aarch64-apple-darwin" ;;
+    Darwin:x86_64)         triple="x86_64-apple-darwin" ;;
+    Linux:x86_64|Linux:amd64)  triple="x86_64-unknown-linux-gnu" ;;
+    Linux:aarch64|Linux:arm64) triple="aarch64-unknown-linux-gnu" ;;
+    *)
+      echo "未対応の OS/アーキテクチャです: ${os_name}/${arch_name}" >&2
+      return 1
+      ;;
+  esac
+  printf 'cpython-%s+%s-%s-install_only_stripped.tar.gz' "$PY_STANDALONE_VER" "$PY_STANDALONE_TAG" "$triple"
+}
+
+sha256_file() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$target" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$target" | awk '{print tolower($1)}'
+  else
+    echo "sha256sum または shasum が見つかりません" >&2
+    return 1
+  fi
+}
+
+update_config_rapidocr() {
+  local cfg_path="$1"
+  local venv_py="$2"
+  local py_exec="$3"
+  "$py_exec" - "$cfg_path" "$venv_py" << 'PY'
+import re, sys, os
+cfg_path, venv_py = sys.argv[1], sys.argv[2]
+with open(cfg_path, "r", encoding="utf-8") as f:
+    lines = f.read().splitlines()
+
+out = []
+in_ocr = False
+found_ocr = False
+set_prov = False
+set_py = False
+py_val = "'" + venv_py.replace("'", "''") + "'"
+
+for line in lines:
+    if re.match(r"^[A-Za-z0-9_]+:", line):
+        if in_ocr:
+            if not set_prov:
+                out.append("  provider: rapidocr")
+                set_prov = True
+            if not set_py:
+                out.append(f"  python_bin: {py_val}")
+                set_py = True
+        in_ocr = bool(re.match(r"^ocr:\s*$", line))
+        if in_ocr:
+            found_ocr = True
+    if in_ocr and not set_prov and re.match(r"^(\s*)provider:\s*.*$", line):
+        indent = re.match(r"^(\s*)", line).group(1)
+        out.append(f"{indent}provider: rapidocr")
+        set_prov = True
+    elif in_ocr and not set_py and re.match(r"^(\s*)python_bin:\s*.*$", line):
+        indent = re.match(r"^(\s*)", line).group(1)
+        out.append(f"{indent}python_bin: {py_val}")
+        set_py = True
+    else:
+        out.append(line)
+
+if in_ocr:
+    if not set_prov:
+        out.append("  provider: rapidocr")
+    if not set_py:
+        out.append(f"  python_bin: {py_val}")
+if not found_ocr:
+    out.extend(["", "ocr:", "  provider: rapidocr", f"  python_bin: {py_val}"])
+
+with open(cfg_path, "w", encoding="utf-8", newline="\n") as f:
+    f.write("\n".join(out) + "\n")
+PY
+}
+
+setup_rapidocr() {
+  local asset url_tar url_sums tmp_dir tar_path sums_path expected_hash actual_hash
+  local portable_py="$INSTALL_DIR/python/bin/python3"
+  local venv_dir="$INSTALL_DIR/ocr-venv"
+  local venv_py="$venv_dir/bin/python3"
+  local cfg_path="$DATA_DIR/config.yaml"
+
+  asset="$(resolve_standalone_asset)"
+  url_tar="${PY_RELEASE_BASE}/${asset/+/%2B}"
+  url_sums="${PY_RELEASE_BASE}/SHA256SUMS"
+
+  log_info "ポータブル Python ($PY_STANDALONE_VER) + venv + rapidocr-onnxruntime を $INSTALL_DIR へセットアップします..."
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "DryRun: $asset を $INSTALL_DIR/python へ展開し、$venv_dir に rapidocr-onnxruntime をインストールして $cfg_path を更新します。"
+    return 0
+  fi
+
+  mkdir -p "$INSTALL_DIR" "$DATA_DIR"
+
+  if [ ! -x "$portable_py" ]; then
+    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/otokuman-py.XXXXXX")"
+    trap 'rm -rf "${tmp_dir:-}"' RETURN
+    tar_path="$tmp_dir/$asset"
+    sums_path="$tmp_dir/SHA256SUMS"
+
+    log_info "ポータブル Python バイナリをダウンロードします ($asset)..."
+    curl -fsSL -o "$sums_path" "$url_sums"
+    curl -fsSL -o "$tar_path" "$url_tar"
+
+    expected_hash="$(awk -v f="$asset" '$2 == f {print tolower($1); exit}' "$sums_path")"
+    if [ -z "$expected_hash" ]; then
+      echo "SHA256SUMS に $asset のハッシュが見つかりません。" >&2
+      return 1
+    fi
+    actual_hash="$(sha256_file "$tar_path")"
+    if [ "$actual_hash" != "$expected_hash" ]; then
+      echo "SHA-256 チェックサムが一致しません (expected=$expected_hash actual=$actual_hash)" >&2
+      return 1
+    fi
+    log_info "SHA-256 検証 OK ($asset)"
+
+    rm -rf "$INSTALL_DIR/python"
+    tar -xzf "$tar_path" -C "$INSTALL_DIR"
+    if [ ! -x "$portable_py" ]; then
+      echo "ポータブル Python の展開後に $portable_py が見つかりません。" >&2
+      return 1
+    fi
+    log_info "ポータブル Python を展開しました: $portable_py"
+  else
+    log_info "ポータブル Python は導入済みです: $portable_py"
+  fi
+
+  if [ ! -x "$venv_py" ]; then
+    log_info "専用 venv ($venv_dir) を作成します..."
+    "$portable_py" -m venv "$venv_dir"
+  fi
+
+  log_info "rapidocr-onnxruntime をインストールします..."
+  "$venv_py" -m pip install --no-cache-dir --upgrade rapidocr-onnxruntime
+
+  log_info "rapidocr-onnxruntime の実動作を確認します..."
+  "$venv_py" -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('RAPIDOCR_OK')" | grep -q "RAPIDOCR_OK"
+  log_info "rapidocr-onnxruntime 動作確認 OK"
+
+  if [ ! -f "$cfg_path" ] && [ -x "$INSTALL_DIR/otokuman" ]; then
+    OTOKUMAN_INSTALL_DIR="$INSTALL_DIR" OTOKUMAN_DATA_DIR="$DATA_DIR" "$INSTALL_DIR/otokuman" check >/dev/null 2>&1 || true
+  fi
+  if [ -f "$cfg_path" ]; then
+    update_config_rapidocr "$cfg_path" "$venv_py" "$venv_py"
+    log_info "config.yaml ($cfg_path) の ocr.provider=rapidocr, ocr.python_bin=$venv_py を設定しました。"
+  fi
+
+  if [ "$SKIP_OLLAMA" -eq 0 ] && command -v ollama >/dev/null 2>&1; then
+    local model_to_pull="${OCR_MODEL:-qwen2.5:3b}"
+    log_info "Ollama が検出されました。軽量テキスト分析モデル '$model_to_pull' を確認します..."
+    if ollama pull "$model_to_pull"; then
+      log_info "Ollama モデル '$model_to_pull' の取得が完了しました。"
+    else
+      log_warn "ollama pull $model_to_pull に失敗しました（RapidOCR + ルール解析でそのまま動作します）。"
+    fi
+  fi
+
+  log_info "RapidOCR セットアップが完了しました。"
+}
+
+if [ "$SETUP_RAPIDOCR" -eq 1 ]; then
+  setup_rapidocr
+  exit 0
+fi
+
+# Default behavior when invoked without specific subcommand: setup RapidOCR
+setup_rapidocr
+exit 0

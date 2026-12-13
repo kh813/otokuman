@@ -112,12 +112,25 @@ func (p *RapidOCRProvider) resolvePythonBin() string {
 		return configured
 	}
 
-	// Auto-detect dedicated ocr-venv inside DATA_DIR first
+	// 1. Prefer ocr-venv adjacent to the running Go binary (INSTALL_DIR/ocr-venv)
+	var baseDirs []string
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		baseDirs = append(baseDirs, filepath.Dir(exePath))
+	}
 	if layout, err := paths.Resolve(); err == nil {
+		if layout.InstallDir != "" {
+			baseDirs = append(baseDirs, layout.InstallDir)
+		}
+		if layout.DataDir != "" {
+			baseDirs = append(baseDirs, layout.DataDir)
+		}
+	}
+
+	for _, dir := range baseDirs {
 		candidates := []string{
-			filepath.Join(layout.DataDir, "ocr-venv", "Scripts", "python.exe"),
-			filepath.Join(layout.DataDir, "ocr-venv", "bin", "python3"),
-			filepath.Join(layout.DataDir, "ocr-venv", "bin", "python"),
+			filepath.Join(dir, "ocr-venv", "Scripts", "python.exe"),
+			filepath.Join(dir, "ocr-venv", "bin", "python3"),
+			filepath.Join(dir, "ocr-venv", "bin", "python"),
 		}
 		for _, c := range candidates {
 			if st, err := os.Stat(c); err == nil && !st.IsDir() {

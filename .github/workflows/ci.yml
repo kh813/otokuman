@@ -27,6 +27,9 @@ jobs:
       - name: Run make verify
         run: make verify
 
+      - name: Run Linux setup.sh portable Python + RapidOCR E2E tests
+        run: bash ./scripts/setup_sh_test.sh ./bin/otokuman
+
   verify-windows:
     runs-on: windows-latest
     steps:

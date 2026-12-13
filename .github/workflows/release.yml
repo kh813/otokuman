@@ -55,16 +55,20 @@ jobs:
           cp README.md pkg_win/README.md
           (cd pkg_win && zip -r ../release_assets/otokuman-win-x64.zip .)
 
-          mkdir -p pkg_mac
+          mkdir -p pkg_mac/scripts
           cp dist/otokuman-mac-arm64 pkg_mac/otokuman
           cp dist/updater-mac-arm64 pkg_mac/updater
+          cp scripts/setup.sh pkg_mac/scripts/setup.sh
+          chmod +x pkg_mac/scripts/setup.sh
           cp config.yaml.example pkg_mac/config.yaml.example
           cp README.md pkg_mac/README.md
           (cd pkg_mac && zip -r ../release_assets/otokuman-mac-arm64.zip .)
 
-          mkdir -p pkg_linux
+          mkdir -p pkg_linux/scripts
           cp dist/otokuman-linux-x64 pkg_linux/otokuman
           cp dist/updater-linux-x64 pkg_linux/updater
+          cp scripts/setup.sh pkg_linux/scripts/setup.sh
+          chmod +x pkg_linux/scripts/setup.sh
           cp config.yaml.example pkg_linux/config.yaml.example
           cp README.md pkg_linux/README.md
           (cd pkg_linux && zip -r ../release_assets/otokuman-linux-x64.zip .)

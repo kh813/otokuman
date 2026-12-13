@@ -205,3 +205,29 @@ echo '{"ok":true,"engine":"rapidocr_onnxruntime","lines":[{"text":"株式会社�
 		t.Fatalf("unexpected fallback result: %+v", fbNorm)
 	}
 }
+
+func TestRapidOCRAutoDetectAdjacentInstallDirVenv(t *testing.T) {
+	tmp := t.TempDir()
+	installDir := filepath.Join(tmp, "install-otokuman")
+	dataDir := filepath.Join(tmp, "data-otokuman")
+	var expectedPy string
+	if runtime.GOOS == "windows" {
+		expectedPy = filepath.Join(installDir, "ocr-venv", "Scripts", "python.exe")
+	} else {
+		expectedPy = filepath.Join(installDir, "ocr-venv", "bin", "python3")
+	}
+	if err := os.MkdirAll(filepath.Dir(expectedPy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(expectedPy, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OTOKUMAN_INSTALL_DIR", installDir)
+	t.Setenv("OTOKUMAN_DATA_DIR", dataDir)
+
+	rp := NewRapidOCRProvider(config.OCRConfig{Provider: "rapidocr"}, nil)
+	got := rp.resolvePythonBin()
+	if got != expectedPy {
+		t.Fatalf("resolvePythonBin() = %q, want %q (adjacent to Go binary in INSTALL_DIR)", got, expectedPy)
+	}
+}
