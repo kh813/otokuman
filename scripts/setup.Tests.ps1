@@ -121,7 +121,7 @@ if (Test-Path $installPs1Path) {
     $prevIexEAP = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $false }
-    $iexCmd = '$s = [System.IO.File]::ReadAllText("' + $installPs1Path + '", [System.Text.Encoding]::ASCII); Invoke-Expression $s'
+    $iexCmd = '$s = [System.IO.File]::ReadAllText(''' + $installPs1Path + ''', [System.Text.Encoding]::ASCII); Invoke-Expression $s'
     $iexOut = (& $psExeIex -NoProfile -ExecutionPolicy Bypass -Command $iexCmd 2>&1 | Out-String)
     $iexCode = $LASTEXITCODE
     $ErrorActionPreference = $prevIexEAP

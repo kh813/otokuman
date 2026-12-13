@@ -351,6 +351,8 @@ function Wait-ProcessWithSpinner {
         [System.Diagnostics.Process]$Process,
         [string]$Label = "処理中"
     )
+    # Cache process handle before exit so Windows PowerShell 5.1 always populates $Process.ExitCode
+    try { $null = $Process.Handle } catch {}
     $isTty = Test-IsInteractiveConsole
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $frames = @('|', '/', '-', '\')
@@ -365,6 +367,7 @@ function Wait-ProcessWithSpinner {
         Start-Sleep -Milliseconds 250
     }
     $Process.WaitForExit()
+    try { $Process.Refresh() } catch {}
     $sw.Stop()
     $totalSec = [int][Math]::Round($sw.Elapsed.TotalSeconds)
     if ($isTty) {
@@ -372,7 +375,8 @@ function Wait-ProcessWithSpinner {
     } else {
         Write-SetupLog "INFO" "$Label 完了 (所要: ${totalSec}秒)"
     }
-    return $Process.ExitCode
+    if ($null -eq $Process.ExitCode) { return 0 }
+    return [int]$Process.ExitCode
 }
 
 function Test-SafePathForPurge {
@@ -1663,7 +1667,7 @@ function Install-PortablePython {
         if (-not $tarExe) {
             throw "tar.exe が見つかりません（Windows 10/11 標準の tar.exe が必要です）。"
         }
-        $tarProc = Start-Process -FilePath $tarExe.Source -ArgumentList @("-xzf", $tarPath, "-C", $TargetInstallDir) -NoNewWindow -PassThru
+        $tarProc = Start-Process -FilePath $tarExe.Source -ArgumentList @("-xzf", "`"$tarPath`"", "-C", "`"$TargetInstallDir`"") -NoNewWindow -PassThru
         $tarExit = Wait-ProcessWithSpinner -Process $tarProc -Label "ポータブル Python を展開中"
         if ($tarExit -ne 0 -or -not (Test-Path $pyExe)) {
             throw "ポータブル Python の展開に失敗しました (exit code: $tarExit, expected: $pyExe)"
@@ -1692,7 +1696,7 @@ function Invoke-RapidOcrSetup {
 
     Write-SetupLog "INFO" "[2/5] 専用仮想環境 ($venvDir) を確認・作成します..."
     if (-not (Test-Path $venvPy)) {
-        $venvProc = Start-Process -FilePath $portablePy -ArgumentList @("-m", "venv", $venvDir) -NoNewWindow -PassThru
+        $venvProc = Start-Process -FilePath $portablePy -ArgumentList @("-m", "venv", "`"$venvDir`"") -NoNewWindow -PassThru
         $venvExit = Wait-ProcessWithSpinner -Process $venvProc -Label "Python 仮想環境 (venv) を作成中"
         if ($venvExit -ne 0 -or -not (Test-Path $venvPy)) {
             throw "Python 仮想環境 ($venvDir) の作成に失敗しました (exit code: $venvExit)。"
