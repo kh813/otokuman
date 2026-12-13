@@ -20,13 +20,13 @@ param(
     [switch]$ResetConfig,
     [Alias('-setup-ocr', 'setup-ocr')]
     [switch]$SetupOcr,
-    [Alias('-restart', 'restart')]
+    [Alias('-restart')]
     [switch]$Restart,
-    [Alias('-start', 'start')]
+    [Alias('-start')]
     [switch]$Start,
-    [Alias('-stop', 'stop')]
+    [Alias('-stop')]
     [switch]$Stop,
-    [Alias('-status', 'status')]
+    [Alias('-status')]
     [switch]$Status,
     [string]$OcrModel = "",
     [string]$TargetVersion = "",
