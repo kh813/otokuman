@@ -18,6 +18,8 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		"[switch]$Uninstall",
 		"[switch]$KeepData",
 		"[switch]$PurgeData",
+		"[switch]$ForceUpgrade",
+		"Get-FileHash",
 		"if ($KeepData -and $PurgeData)",
 		"Test-IsAdmin",
 		"Test-SafePathForPurge",

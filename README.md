@@ -30,6 +30,10 @@ GitHub Releases から `otokuman-win-x64.zip` をダウンロードして展開�
 # 新規導入 / 修復（既存 DB・設定・画像は保持。同フォルダの otokuman.exe / updater.exe を自動検出して配置）
 .\scripts\setup.ps1
 
+# GitHub Releases の最新版を強制取得・SHA-256 検証・selftest してバイナリを強制更新（データは保持）
+.\scripts\setup.ps1 -ForceUpgrade
+# （または .\scripts\setup.ps1 --force-upgrade）
+
 # 変更内容の事前確認
 .\scripts\setup.ps1 -WhatIf
 

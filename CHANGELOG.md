@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.0.5 (2026-12-13)
+
+- `scripts/setup.ps1` に `-ForceUpgrade`（別名 `--force-upgrade`）を追加（GitHub Releases から最新版 ZIP を直接取得し、SHA-256 検証・`selftest`・サービス一時停止・バイナリ置換・`setup.ps1` 自身の更新・`check` を自動実行。既存データは保持）
+
 ## v0.0.4 (2026-12-13)
 
 - `scripts/setup.ps1` で Ollama 導入済み判定を `PATH` だけでなく標準インストール先 (`%LOCALAPPDATA%\Programs\Ollama\ollama.exe` 等) も確認するよう修正し、再実行時に `OllamaSetup.exe` を無駄に再ダウンロードする問題を解消

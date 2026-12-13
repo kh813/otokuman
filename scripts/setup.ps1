@@ -14,6 +14,9 @@ param(
     [switch]$Uninstall,
     [switch]$KeepData,
     [switch]$PurgeData,
+    [Alias('-force-upgrade', 'force-upgrade')]
+    [switch]$ForceUpgrade,
+    [string]$TargetVersion = "",
     [string]$InstallDir = "$env:ProgramFiles\otokuman",
     [string]$DataDir = "$env:ProgramData\otokuman",
     [string]$ServiceAccount = "NT AUTHORITY\LocalService",
@@ -37,6 +40,9 @@ if ($KeepData -and $PurgeData) {
 }
 if ($PurgeData -and -not $Uninstall) {
     throw "-PurgeData は -Uninstall と併用してください。"
+}
+if ($ForceUpgrade -and $Uninstall) {
+    throw "-ForceUpgrade と -Uninstall は同時に指定できません。"
 }
 
 # 1. Administrator privilege & OS version check
@@ -97,6 +103,113 @@ function Test-SafePathForPurge {
         return $false
     }
     return $true
+}
+
+# ==============================================================================
+# FORCE UPGRADE MODE (Download latest GitHub Release, verify SHA-256 & selftest, swap binaries)
+# ==============================================================================
+if ($ForceUpgrade) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $repo = "kh813/otokuman"
+    $apiUrl = if ($TargetVersion) {
+        "https://api.github.com/repos/$repo/releases/tags/$TargetVersion"
+    } else {
+        "https://api.github.com/repos/$repo/releases/latest"
+    }
+
+    Write-SetupLog "INFO" "GitHub Releases ($repo) から最新版を取得します..."
+    $headers = @{ "User-Agent" = "otokuman-setup"; "Accept" = "application/vnd.github+json" }
+    $rel = Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Get
+    $tag = $rel.tag_name
+    $zipAsset = $rel.assets | Where-Object { $_.name -eq "otokuman-win-x64.zip" } | Select-Object -First 1
+    $chkAsset = $rel.assets | Where-Object { $_.name -eq "checksums.txt" } | Select-Object -First 1
+    if (-not $zipAsset -or -not $chkAsset) {
+        throw "リリース $tag に otokuman-win-x64.zip または checksums.txt が見つかりません。"
+    }
+    foreach ($u in @($zipAsset.browser_download_url, $chkAsset.browser_download_url)) {
+        if ($u -notmatch '^https://(github\.com|[a-z0-9-]+\.githubusercontent\.com)/') {
+            throw "許可されていないダウンロード元 URL を拒否しました: $u"
+        }
+    }
+
+    Write-SetupLog "INFO" "対象リリース: $tag (既存 DB・設定・画像は保持します)"
+    if ($WhatIfPreference) {
+        Write-Host "WhatIf: $tag をダウンロード・SHA-256 検証・selftest 後、$InstallDir のバイナリを強制更新します。"
+        exit 0
+    }
+
+    $tmpDir = Join-Path $env:TEMP ("otokuman-upgrade-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    try {
+        $zipPath = Join-Path $tmpDir "otokuman-win-x64.zip"
+        $chkPath = Join-Path $tmpDir "checksums.txt"
+        $prevProg = $ProgressPreference
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -Uri $chkAsset.browser_download_url -OutFile $chkPath -Headers $headers -UseBasicParsing
+        Invoke-WebRequest -Uri $zipAsset.browser_download_url -OutFile $zipPath -Headers $headers -UseBasicParsing
+        $ProgressPreference = $prevProg
+
+        # Verify SHA-256 checksum
+        $chkLine = Get-Content $chkPath | Where-Object { $_ -match 'otokuman-win-x64\.zip\s*$' } | Select-Object -First 1
+        if (-not $chkLine) { throw "checksums.txt に otokuman-win-x64.zip のハッシュがありません。" }
+        $expectedHash = ($chkLine -split '\s+')[0].ToLowerInvariant()
+        $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 チェックサムが一致しません (expected=$expectedHash actual=$actualHash)"
+        }
+        Write-SetupLog "INFO" "SHA-256 検証 OK ($tag)"
+
+        $extractDir = Join-Path $tmpDir "extracted"
+        Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+        $newWeb = Join-Path $extractDir "otokuman.exe"
+        $newUpd = Join-Path $extractDir "updater.exe"
+        if (-not (Test-Path $newWeb) -or -not (Test-Path $newUpd)) {
+            throw "ZIP 内に otokuman.exe または updater.exe が見つかりません。"
+        }
+
+        # Run selftest on new binary before stopping services
+        Write-SetupLog "INFO" "新版の事前試験 (selftest) を実行します..."
+        & $newWeb selftest
+        if ($LASTEXITCODE -ne 0) { throw "新版の selftest に失敗しました。現行版は変更されていません。" }
+
+        # Stop running services temporarily
+        $wasWebRunning = $false
+        $wasUpdRunning = $false
+        $wSvc = Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue
+        if ($wSvc -and $wSvc.Status -eq 'Running') {
+            $wasWebRunning = $true
+            Stop-Service -Name $WebappServiceName -Force
+        }
+        $uSvc = Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue
+        if ($uSvc -and $uSvc.Status -eq 'Running') {
+            $wasUpdRunning = $true
+            Stop-Service -Name $UpdaterServiceName -Force
+        }
+
+        if (-not (Test-Path $InstallDir)) {
+            New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+        }
+        Copy-Item -Path $newWeb -Destination (Join-Path $InstallDir "otokuman.exe") -Force
+        Copy-Item -Path $newUpd -Destination (Join-Path $InstallDir "updater.exe") -Force
+
+        # Also update setup.ps1 next to the current script if available in ZIP
+        $newSetup = Join-Path $extractDir "scripts\setup.ps1"
+        if ((Test-Path $newSetup) -and $PSCommandPath -and (Test-Path $PSCommandPath)) {
+            Copy-Item -Path $newSetup -Destination $PSCommandPath -Force
+        }
+
+        if ($wasWebRunning) { Start-Service -Name $WebappServiceName }
+        if ($wasUpdRunning) { Start-Service -Name $UpdaterServiceName }
+
+        $installedWeb = Join-Path $InstallDir "otokuman.exe"
+        & $installedWeb version
+        & $installedWeb check
+        Write-SetupLog "INFO" "強制アップグレード ($tag) が完了しました。"
+    } finally {
+        Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    exit 0
 }
 
 # ==============================================================================
