@@ -208,6 +208,9 @@ func TestRepoEncodingAndLineEndingRules(t *testing.T) {
 				if exitStmtRe.Match(raw) {
 					t.Errorf("%s must NOT use `exit` (closes user's PowerShell window under irm | iex); use `return` or `throw`", relSlash)
 				}
+				if regexp.MustCompile(`(?m)^\[CmdletBinding`).Match(raw) || regexp.MustCompile(`(?m)^param\s*\(`).Match(raw) {
+					t.Errorf("%s must NOT have top-level [CmdletBinding()] or param(...) (Windows PowerShell 5.1 Invoke-Expression rejects them; wrap inside a function)", relSlash)
+				}
 			} else {
 				if !bytes.HasPrefix(raw, utf8BOM) {
 					t.Errorf("%s must start with UTF-8 BOM for Windows PowerShell 5.1", relSlash)

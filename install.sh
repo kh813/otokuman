@@ -38,6 +38,16 @@ EOF
 log_info() { printf '[%s] [INFO] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1"; }
 log_warn() { printf '[%s] [WARN] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" >&2; }
 
+download_with_progress() {
+  local url="$1" out="$2" label="${3:-downloading}"
+  if [ -t 2 ]; then
+    printf '  -> %s\n' "$label" >&2
+    curl -fL --progress-bar -H "User-Agent: otokuman-installer" -o "$out" "$url"
+  else
+    curl -fsSL -H "User-Agent: otokuman-installer" -o "$out" "$url"
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir|--install-dir)
@@ -178,7 +188,7 @@ fi
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/otokuman-install.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-log_info "リリース情報を取得しています ($REPO / $ASSET_NAME)..."
+log_info "[1/5] リリース情報を取得しています ($REPO / $ASSET_NAME)..."
 REL_JSON="$TMP_DIR/release.json"
 curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: otokuman-installer" -o "$REL_JSON" "$API_URL"
 
@@ -235,10 +245,11 @@ done
 ZIP_PATH="$TMP_DIR/$ASSET_NAME"
 CHK_PATH="$TMP_DIR/checksums.txt"
 
-log_info "$TAG を一時フォルダへダウンロードしています..."
-curl -fsSL -H "User-Agent: otokuman-installer" -o "$CHK_PATH" "$CHK_URL"
-curl -fsSL -H "User-Agent: otokuman-installer" -o "$ZIP_PATH" "$ZIP_URL"
+log_info "[2/5] $TAG を一時フォルダへダウンロードしています..."
+download_with_progress "$CHK_URL" "$CHK_PATH" "checksums.txt"
+download_with_progress "$ZIP_URL" "$ZIP_PATH" "$ASSET_NAME ($TAG)"
 
+log_info "[3/5] SHA-256 検証および事前検証 (selftest) を実行しています..."
 EXPECTED_HASH="$(awk -v f="$ASSET_NAME" '$2 == f {print tolower($1); exit}' "$CHK_PATH")"
 if [ -z "$EXPECTED_HASH" ]; then
   echo "エラー: checksums.txt に $ASSET_NAME のハッシュがありません。" >&2
@@ -261,18 +272,19 @@ fi
 
 chmod +x "$EXTRACT_DIR/otokuman" "$EXTRACT_DIR/updater" "$EXTRACT_DIR/otokuman-ctl.sh"
 
-log_info "新版の事前検証 (selftest) を実行しています..."
 "$EXTRACT_DIR/otokuman" selftest
 
 ensure_writable_dir "$INSTALL_DIR"
 
-log_info "$INSTALL_DIR へデプロイしています..."
+log_info "[4/5] $INSTALL_DIR へデプロイしています..."
 for f in otokuman updater otokuman-ctl.sh config.yaml.example README.md; do
   if [ -f "$EXTRACT_DIR/$f" ]; then
     cp -f "$EXTRACT_DIR/$f" "$INSTALL_DIR/$f"
   fi
 done
 chmod +x "$INSTALL_DIR/otokuman" "$INSTALL_DIR/updater" "$INSTALL_DIR/otokuman-ctl.sh"
+
+log_info "[5/5] CLI リンクと初期チェックを実行しています..."
 
 LINK_PATH=""
 if [ "$NO_SYMLINK" -eq 0 ]; then

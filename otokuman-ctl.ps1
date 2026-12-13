@@ -304,6 +304,77 @@ function Write-SetupLog {
     }
 }
 
+function Test-IsInteractiveConsole {
+    try {
+        return (-not [Console]::IsOutputRedirected)
+    } catch {
+        return $false
+    }
+}
+
+function Invoke-DownloadWithProgress {
+    param(
+        [string]$Url,
+        [string]$OutFile,
+        [string]$Label = "ダウンロード中",
+        [string]$UserAgent = "otokuman-setup"
+    )
+    $isTty = Test-IsInteractiveConsole
+    $curlExe = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curlExe) {
+        $prevEAP = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        if ($isTty) {
+            Write-Host "  -> $Label" -ForegroundColor DarkCyan
+            & $curlExe.Source -fL --progress-bar -A $UserAgent -o $OutFile $Url
+        } else {
+            & $curlExe.Source -fsSL -A $UserAgent -o $OutFile $Url
+        }
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $prevEAP
+        if ($code -ne 0) {
+            throw "ダウンロードに失敗しました ($Label, curl exit code: $code)"
+        }
+        return
+    }
+    $prevProg = $ProgressPreference
+    $ProgressPreference = if ($isTty) { 'Continue' } else { 'SilentlyContinue' }
+    try {
+        Invoke-WebRequest -Uri $Url -OutFile $OutFile -Headers @{ "User-Agent" = $UserAgent } -UseBasicParsing
+    } finally {
+        $ProgressPreference = $prevProg
+    }
+}
+
+function Wait-ProcessWithSpinner {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$Label = "処理中"
+    )
+    $isTty = Test-IsInteractiveConsole
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $frames = @('|', '/', '-', '\')
+    $idx = 0
+    while (-not $Process.HasExited) {
+        if ($isTty) {
+            $sec = [int]$sw.Elapsed.TotalSeconds
+            $ch = $frames[$idx % $frames.Count]
+            Write-Host -NoNewline ("`r  [$ch] $Label... (経過: ${sec}秒)   ") -ForegroundColor DarkCyan
+            $idx++
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    $Process.WaitForExit()
+    $sw.Stop()
+    $totalSec = [int][Math]::Round($sw.Elapsed.TotalSeconds)
+    if ($isTty) {
+        Write-Host ("`r  [OK] $Label 完了 (所要: ${totalSec}秒)          ") -ForegroundColor Green
+    } else {
+        Write-SetupLog "INFO" "$Label 完了 (所要: ${totalSec}秒)"
+    }
+    return $Process.ExitCode
+}
+
 function Test-SafePathForPurge {
     param([string]$TargetPath)
     if ([string]::IsNullOrWhiteSpace($TargetPath)) {
@@ -1434,11 +1505,18 @@ function Invoke-OcrAutoSetup {
 
     Write-SetupLog "INFO" "OCR モデル '$targetModel' を取得します（初回は数GBのダウンロードに数分かかります）..."
     $env:OLLAMA_HOST = "127.0.0.1:11434"
+    $swPull = [System.Diagnostics.Stopwatch]::StartNew()
+    $prevPullEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     & $exe pull $targetModel
-    if ($LASTEXITCODE -ne 0) {
-        Write-SetupLog "WARN" "ollama pull $targetModel に失敗しました (exit code: $LASTEXITCODE)。後で再実行してください。"
+    $pullExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPullEAP
+    $swPull.Stop()
+    if ($pullExit -ne 0) {
+        Write-SetupLog "WARN" "ollama pull $targetModel に失敗しました (exit code: $pullExit)。後で再実行してください。"
         return
     }
+    Write-SetupLog "INFO" "OCR モデル '$targetModel' の取得が完了しました (所要: $([int][Math]::Round($swPull.Elapsed.TotalSeconds))秒)。"
 
     if (Test-Path $CfgPath) {
         [void](Set-ConfigOcrModel -CfgPath $CfgPath -ModelName $targetModel)
@@ -1562,13 +1640,9 @@ function Install-PortablePython {
     try {
         $sumsPath = Join-Path $tmpDir "SHA256SUMS"
         $tarPath = Join-Path $tmpDir $asset
-        $headers = @{ "User-Agent" = "otokuman-setup" }
         Write-SetupLog "INFO" "インストール不要のポータブル Python ($pyVer) をダウンロードします ($asset)..."
-        $prevProg = $ProgressPreference
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -Headers $headers -UseBasicParsing
-        Invoke-WebRequest -Uri $tarUrl -OutFile $tarPath -Headers $headers -UseBasicParsing
-        $ProgressPreference = $prevProg
+        Invoke-DownloadWithProgress -Url $sumsUrl -OutFile $sumsPath -Label "SHA256SUMS"
+        Invoke-DownloadWithProgress -Url $tarUrl -OutFile $tarPath -Label "ポータブル Python ($asset)"
 
         $sumLine = @(Get-Content $sumsPath) | Where-Object { $_ -match ([regex]::Escape($asset) + '\s*$') } | Select-Object -First 1
         if (-not $sumLine) {
@@ -1589,11 +1663,8 @@ function Install-PortablePython {
         if (-not $tarExe) {
             throw "tar.exe が見つかりません（Windows 10/11 標準の tar.exe が必要です）。"
         }
-        $prevTarEAP = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        & $tarExe.Source -xzf $tarPath -C $TargetInstallDir
-        $tarExit = $LASTEXITCODE
-        $ErrorActionPreference = $prevTarEAP
+        $tarProc = Start-Process -FilePath $tarExe.Source -ArgumentList @("-xzf", $tarPath, "-C", $TargetInstallDir) -NoNewWindow -PassThru
+        $tarExit = Wait-ProcessWithSpinner -Process $tarProc -Label "ポータブル Python を展開中"
         if ($tarExit -ne 0 -or -not (Test-Path $pyExe)) {
             throw "ポータブル Python の展開に失敗しました (exit code: $tarExit, expected: $pyExe)"
         }
@@ -1616,39 +1687,43 @@ function Invoke-RapidOcrSetup {
         return
     }
 
+    Write-SetupLog "INFO" "[1/5] ポータブル Python を確認・準備します ($InstallDir)..."
     $portablePy = Install-PortablePython -TargetInstallDir $InstallDir
 
+    Write-SetupLog "INFO" "[2/5] 専用仮想環境 ($venvDir) を確認・作成します..."
     if (-not (Test-Path $venvPy)) {
-        Write-SetupLog "INFO" "専用仮想環境 ($venvDir) を作成します..."
-        $prevVenvEAP = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        & $portablePy -m venv $venvDir
-        $venvExit = $LASTEXITCODE
-        $ErrorActionPreference = $prevVenvEAP
+        $venvProc = Start-Process -FilePath $portablePy -ArgumentList @("-m", "venv", $venvDir) -NoNewWindow -PassThru
+        $venvExit = Wait-ProcessWithSpinner -Process $venvProc -Label "Python 仮想環境 (venv) を作成中"
         if ($venvExit -ne 0 -or -not (Test-Path $venvPy)) {
             throw "Python 仮想環境 ($venvDir) の作成に失敗しました (exit code: $venvExit)。"
         }
     }
 
-    Write-SetupLog "INFO" "rapidocr-onnxruntime をインストールします（初回のみ数十秒かかります）..."
+    Write-SetupLog "INFO" "[3/5] rapidocr-onnxruntime をダウンロード・インストールします（初回のみ数十秒かかります）..."
+    $pipProgArg = if (Test-IsInteractiveConsole) { "on" } else { "off" }
     $prevPipEAP = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & $venvPy -m pip install --no-cache-dir --upgrade rapidocr-onnxruntime
+    & $venvPy -m pip install --no-cache-dir --upgrade --progress-bar $pipProgArg rapidocr-onnxruntime
     $pipExit = $LASTEXITCODE
     $ErrorActionPreference = $prevPipEAP
     if ($pipExit -ne 0) {
         throw "rapidocr-onnxruntime のインストールに失敗しました (exit code: $pipExit)。"
     }
 
+    Write-SetupLog "INFO" "[4/5] RapidOCR 推論モデル初期化と動作確認を行います（初回はモデル取得に十数秒かかります）..."
+    $swChk = [System.Diagnostics.Stopwatch]::StartNew()
     $prevChkEAP = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     $chk = (& $venvPy -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('RAPIDOCR_OK')" 2>&1 | Out-String).Trim()
     $chkExit = $LASTEXITCODE
     $ErrorActionPreference = $prevChkEAP
+    $swChk.Stop()
     if ($chkExit -ne 0 -or $chk -notmatch 'RAPIDOCR_OK') {
         throw "rapidocr-onnxruntime の動作確認に失敗しました: $chk"
     }
-    Write-SetupLog "INFO" "rapidocr-onnxruntime 動作確認 OK"
+    Write-SetupLog "INFO" "rapidocr-onnxruntime 動作確認 OK (所要: $([int][Math]::Round($swChk.Elapsed.TotalSeconds))秒)"
+
+    Write-SetupLog "INFO" "[5/5] アクセス権限と config.yaml の反映を行います..."
 
     # Recursively grant service account & Users read/execute (/T) so LocalService can always execute python.exe & ONNX models
     foreach ($aclDir in @($pyDir, $venvDir)) {
@@ -1694,10 +1769,16 @@ function Invoke-RapidOcrSetup {
                 if (Ensure-OllamaRunning -OllamaExePath $olExe) {
                     Write-SetupLog "INFO" "軽量テキスト分析モデル '$textModel' を確認・取得します..."
                     $env:OLLAMA_HOST = "127.0.0.1:11434"
+                    $swTextPull = [System.Diagnostics.Stopwatch]::StartNew()
+                    $prevTPullEAP = $ErrorActionPreference
+                    $ErrorActionPreference = 'Continue'
                     & $olExe pull $textModel
-                    if ($LASTEXITCODE -eq 0) {
+                    $tPullExit = $LASTEXITCODE
+                    $ErrorActionPreference = $prevTPullEAP
+                    $swTextPull.Stop()
+                    if ($tPullExit -eq 0) {
                         [void](Set-ConfigOcrModel -CfgPath $CfgPath -ModelName $textModel)
-                        Write-SetupLog "INFO" "config.yaml の ocr.model を '$textModel' に設定しました（RapidOCR 文字起こし + Ollama テキスト分析のハイブリッド構成）。"
+                        Write-SetupLog "INFO" "config.yaml の ocr.model を '$textModel' に設定しました（所要: $([int][Math]::Round($swTextPull.Elapsed.TotalSeconds))秒 / RapidOCR + Ollama ハイブリッド構成）。"
                     } else {
                         Write-SetupLog "WARN" "ollama pull $textModel に失敗しました（RapidOCR + ルール解析でそのまま動作します）。"
                     }
@@ -1927,11 +2008,9 @@ if ($Upgrade -or $ForceUpgrade) {
     try {
         $zipPath = Join-Path $tmpDir "otokuman-win-x64.zip"
         $chkPath = Join-Path $tmpDir "checksums.txt"
-        $prevProg = $ProgressPreference
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri $chkAsset.browser_download_url -OutFile $chkPath -Headers $headers -UseBasicParsing
-        Invoke-WebRequest -Uri $zipAsset.browser_download_url -OutFile $zipPath -Headers $headers -UseBasicParsing
-        $ProgressPreference = $prevProg
+        Write-SetupLog "INFO" "リリース $tag をダウンロードしています..."
+        Invoke-DownloadWithProgress -Url $chkAsset.browser_download_url -OutFile $chkPath -Label "checksums.txt"
+        Invoke-DownloadWithProgress -Url $zipAsset.browser_download_url -OutFile $zipPath -Label "otokuman-win-x64.zip ($tag)"
 
         # Verify SHA-256 checksum
         $chkLine = @(Get-Content $chkPath) | Where-Object { $_ -match 'otokuman-win-x64\.zip\s*$' } | Select-Object -First 1
@@ -2233,17 +2312,11 @@ if ($SkipOllama) {
         $ollamaExe = Find-OllamaExe
         if ($ollamaExe) { $installed = $true }
         if (-not $installed) {
-            Write-SetupLog "INFO" "公式インストーラ (OllamaSetup.exe) をダウンロードします..."
+            Write-SetupLog "INFO" "公式インストーラ (OllamaSetup.exe) をダウンロードします（数百MBかかります）..."
             $installer = Join-Path $env:TEMP "OllamaSetup.exe"
-            if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
-                & curl.exe -fL --progress-bar -o $installer "https://ollama.com/download/OllamaSetup.exe"
-            } else {
-                $prevProg = $ProgressPreference
-                $ProgressPreference = 'SilentlyContinue'
-                Invoke-WebRequest -Uri "https://ollama.com/download/OllamaSetup.exe" -OutFile $installer -UseBasicParsing
-                $ProgressPreference = $prevProg
-            }
-            Start-Process -FilePath $installer -ArgumentList "/VERYSILENT /NORESTART" -Wait
+            Invoke-DownloadWithProgress -Url "https://ollama.com/download/OllamaSetup.exe" -OutFile $installer -Label "OllamaSetup.exe"
+            $olProc = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT /NORESTART" -PassThru
+            [void](Wait-ProcessWithSpinner -Process $olProc -Label "Ollama をインストール中")
             Remove-Item $installer -Force -ErrorAction SilentlyContinue
             $ollamaExe = Find-OllamaExe
         }

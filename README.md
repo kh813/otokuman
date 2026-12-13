@@ -25,7 +25,7 @@ irm https://raw.githubusercontent.com/kh813/otokuman/main/install.ps1 | iex
 配置先フォルダを最初から指定して導入したい場合（例: `C:\Shared\otokuman`）：
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kh813/otokuman/main/install.ps1))) -InstallDir C:\Shared\otokuman
+$env:OTOKUMAN_DEPLOY_DIR = "C:\Shared\otokuman"; irm https://raw.githubusercontent.com/kh813/otokuman/main/install.ps1 | iex
 ```
 
 > **v0.0.25 以前 (`C:\Program Files\otokuman`) からの移行**: 上記のワンライナーを実行すると旧配置先を自動検出し、`C:\ProgramData\otokuman` のデータをそのまま保持したまま `C:\otokuman`（または指定先）へ移行・旧フォルダ削除案内まで行います。RapidOCR をお使いの場合は移行後に `otokuman-ctl --setup-rapidocr` を再実行して `venv` を再作成してください。

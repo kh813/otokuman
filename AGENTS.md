@@ -16,6 +16,7 @@ OS やシェルごとのパーサー挙動の違いにより、**ファイル種
 
 ### PowerShell 5.1 互換性の追加ルール
 - **PowerShell 7 専用構文は禁止**: `?.`（null 条件）、`??`（null 合体）、`?:`（三項演算子）などは Windows 標準の PowerShell 5.1 で構文エラーになる。
+- **`iex` 経由スクリプト (`install.ps1`) にトップレベルの `[CmdletBinding()]` や `param(...)` を置かない**: Windows PowerShell 5.1 の `Invoke-Expression` (`iex`) はトップレベルの `[CmdletBinding()]` を `UnexpectedAttribute` で拒否するため、本体は `function Install-Otokuman { ... }` でラップして末尾で呼び出す。
 - **`iex` 経由スクリプト (`install.ps1`) 内で `exit` を使わない**: ユーザーの PowerShell ウィンドウ自体が閉じてしまうため、`return` または `throw` を使う。
 - **YAML 編集時のインデント保持**: Go (`yaml.v3`) が 4 スペース出力する場合があるため、設定ファイル編集スクリプトは対象セクションの既存インデント幅を自動検出して合わせる。
 

@@ -87,6 +87,16 @@ log_warn() {
   printf '[%s] [WARN] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" >&2
 }
 
+download_with_progress() {
+  local url="$1" out="$2" label="${3:-downloading}"
+  if [ -t 2 ]; then
+    printf '  -> %s\n' "$label" >&2
+    curl -fL --progress-bar -o "$out" "$url"
+  else
+    curl -fsSL -o "$out" "$url"
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --setup-rapidocr|setup-rapidocr)
@@ -332,6 +342,7 @@ setup_rapidocr() {
 
   # On macOS / Linux, reuse an installed system Python 3 (3.9-3.13 with venv+ensurepip) when available;
   # otherwise automatically fall back to downloading standalone portable Python into INSTALL_DIR/python.
+  log_info "[1/5] Python 環境と専用 venv ($venv_dir) を確認・準備します..."
   if [ -x "$venv_py" ]; then
     log_info "既存の専用 venv を利用します: $venv_py"
   else
@@ -350,8 +361,8 @@ setup_rapidocr() {
       sums_path="$tmp_dir/SHA256SUMS"
 
       log_info "利用可能なシステム Python がないためポータブル Python ($PY_STANDALONE_VER) をダウンロードします ($asset)..."
-      curl -fsSL -o "$sums_path" "$url_sums"
-      curl -fsSL -o "$tar_path" "$url_tar"
+      download_with_progress "$url_sums" "$sums_path" "SHA256SUMS"
+      download_with_progress "$url_tar" "$tar_path" "ポータブル Python ($asset)"
 
       expected_hash="$(awk -v f="$asset" '$2 == f {print tolower($1); exit}' "$sums_path")"
       if [ -z "$expected_hash" ]; then
@@ -375,16 +386,20 @@ setup_rapidocr() {
       log_info "ポータブル Python を展開しました: $portable_py"
     fi
 
-    log_info "専用 venv ($venv_dir) を作成します..."
+    log_info "[2/5] 専用 venv ($venv_dir) を作成します..."
     "$base_py" -m venv "$venv_dir"
   fi
 
-  log_info "rapidocr-onnxruntime をインストールします..."
-  "$venv_py" -m pip install --no-cache-dir --upgrade rapidocr-onnxruntime
+  log_info "[3/5] rapidocr-onnxruntime をダウンロード・インストールします..."
+  local pip_prog="off"
+  [ -t 2 ] && pip_prog="on"
+  "$venv_py" -m pip install --no-cache-dir --upgrade --progress-bar "$pip_prog" rapidocr-onnxruntime
 
-  log_info "rapidocr-onnxruntime の実動作を確認します..."
+  log_info "[4/5] rapidocr-onnxruntime のモデル初期化と実動作を確認します..."
   "$venv_py" -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('RAPIDOCR_OK')" | grep -q "RAPIDOCR_OK"
   log_info "rapidocr-onnxruntime 動作確認 OK"
+
+  log_info "[5/5] config.yaml と連携モデルを設定します..."
 
   if [ ! -f "$cfg_path" ] && [ -x "$INSTALL_DIR/otokuman" ]; then
     OTOKUMAN_INSTALL_DIR="$INSTALL_DIR" OTOKUMAN_DATA_DIR="$DATA_DIR" "$INSTALL_DIR/otokuman" check >/dev/null 2>&1 || true

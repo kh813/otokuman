@@ -112,7 +112,22 @@ if (Test-Path $installPs1Path) {
     $instRawText = [System.Text.Encoding]::UTF8.GetString($instBytes)
     $instParseErrs = $null
     [void][System.Management.Automation.Language.Parser]::ParseInput($instRawText, [ref]$null, [ref]$instParseErrs)
-    Assert-True ($null -eq $instParseErrs -or $instParseErrs.Count -eq 0) "install.ps1 が iex (ParseInput) で構文エラーなく解析できること"
+    Assert-True ($null -eq $instParseErrs -or $instParseErrs.Count -eq 0) "install.ps1 が ParseInput で構文エラーなく解析できること"
+
+    # Real Windows PowerShell 5.1 Invoke-Expression (`irm | iex`) execution test!
+    $prevIexDry = $env:OTOKUMAN_INSTALLER_DRYRUN
+    $env:OTOKUMAN_INSTALLER_DRYRUN = "1"
+    $psExeIex = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { "powershell.exe" } else { "pwsh" }
+    $prevIexEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $false }
+    $iexCmd = '$s = [System.IO.File]::ReadAllText("' + $installPs1Path + '", [System.Text.Encoding]::ASCII); Invoke-Expression $s'
+    $iexOut = (& $psExeIex -NoProfile -ExecutionPolicy Bypass -Command $iexCmd 2>&1 | Out-String)
+    $iexCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevIexEAP
+    if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $true }
+    $env:OTOKUMAN_INSTALLER_DRYRUN = $prevIexDry
+    Assert-True ($iexCode -eq 0 -and $iexOut -match "OTOKUMAN_INSTALLER_DRYRUN_OK") "install.ps1 が実機 PS 5.1 の Invoke-Expression (iex) で構文エラーなく実行できること (exit=$iexCode, out=$iexOut)"
 }
 
 # ------------------------------------------------------------------
