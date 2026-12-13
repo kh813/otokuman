@@ -295,12 +295,20 @@ func (p *webappProgram) runServer(ctx context.Context) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	localURL := "http://" + cfg.Server.Listen + "/"
 	logger.Info("server", "otokuman サーバを起動しました", map[string]any{
-		"listen":    cfg.Server.Listen,
-		"version":   version.Version,
-		"auth_mode": cfg.Auth.Mode,
-		"data_dir":  layout.DataDir,
+		"listen":     cfg.Server.Listen,
+		"local_url":  localURL,
+		"public_url": cfg.Server.PublicURL,
+		"version":    version.Version,
+		"auth_mode":  cfg.Auth.Mode,
+		"data_dir":   layout.DataDir,
 	})
+	fmt.Printf("otokuman %s が起動しました\n", version.Version)
+	fmt.Printf("  ローカル URL: %s\n", localURL)
+	if cfg.Server.PublicURL != "" && cfg.Server.PublicURL != "https://vouchers.example.com" {
+		fmt.Printf("  公開 URL:     %s\n", cfg.Server.PublicURL)
+	}
 
 	errCh := make(chan error, 1)
 	go func() {

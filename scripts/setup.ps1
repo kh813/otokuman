@@ -347,10 +347,33 @@ if (Get-Command cloudflared -ErrorAction SilentlyContinue) {
     Write-SetupLog "INFO" "cloudflared は未導入です。外部公開時は Cloudflare Tunnel + Access を構成してください。"
 }
 
-# 8. Run otokuman.exe check
+# 8. Run otokuman.exe check and display access URL
 if ((Test-Path $webappExe) -and -not $WhatIfPreference) {
     Write-SetupLog "INFO" "otokuman.exe check を実行します..."
     & $webappExe check
+
+    $listenAddr = "127.0.0.1:8080"
+    $cfgPath = Join-Path $DataDir "config.yaml"
+    if (Test-Path $cfgPath) {
+        $listenLine = Select-String -Path $cfgPath -Pattern '^\s*listen:\s*"?([^"#\s]+)"?' | Select-Object -First 1
+        if ($listenLine -and $listenLine.Matches[0].Groups[1].Value) {
+            $listenAddr = $listenLine.Matches[0].Groups[1].Value
+        }
+    }
+    Write-Host ""
+    Write-Host "============================================================"
+    Write-Host "otokuman セットアップが完了しました。"
+    Write-Host "  ローカル URL : http://$listenAddr/"
+    Write-Host "  設定ファイル : $cfgPath"
+    Write-Host "------------------------------------------------------------"
+    Write-Host "起動方法:"
+    Write-Host "  [本番 (Cloudflare Access 設定後)]"
+    Write-Host "    config.yaml に auth.team_domain / auth.audience を設定し、"
+    Write-Host "    Start-Service otokuman; Start-Service otokuman-updater"
+    Write-Host "  [ローカル動作確認 (認証なしで 127.0.0.1 のみ起動)]"
+    Write-Host "    config.yaml の auth.mode を none に変更し、"
+    Write-Host "    `"$webappExe`" serve --dev-no-auth"
+    Write-Host "============================================================"
 }
 
 Write-SetupLog "INFO" "otokuman セットアップが完了しました。"

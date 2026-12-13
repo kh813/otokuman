@@ -137,8 +137,11 @@ func (l Layout) EnsureDataDirs() error {
 
 // SafeJoinData validates that rel is safely inside DATA_DIR and returns the resolved path.
 func (l Layout) SafeJoinData(rel string) (string, error) {
+	if strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
+		return "", fmt.Errorf("不正な相対パスです: %q", rel)
+	}
 	cleaned := filepath.Clean(rel)
-	if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") {
+	if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") || filepath.VolumeName(cleaned) != "" {
 		return "", fmt.Errorf("不正な相対パスです: %q", rel)
 	}
 	full := filepath.Join(l.DataDir, cleaned)

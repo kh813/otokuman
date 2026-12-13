@@ -3,6 +3,8 @@
 ## v0.0.3 (2026-12-13)
 
 - Windows のドライブレター付きパス (`C:\...`) で SQLite URI が `file://C:/...` となり `invalid uri authority: C:` エラーになる不具合を修正 (`file:///C:/...` 形式へ正規化)
+- `otokuman serve` 起動時および `scripts/setup.ps1` 完了時にローカル URL (`http://127.0.0.1:8080/`) と起動手順を表示
+- Windows のルート相対パス (`/etc/...` 等) を `SafeJoinData` で厳格に拒否するよう強化
 - `scripts/verify.ps1` およびリリーススモーク検証でネイティブコマンドの終了コードを厳格に検査するよう修正
 
 ## v0.0.2 (2026-12-13)
