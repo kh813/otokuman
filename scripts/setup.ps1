@@ -58,7 +58,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.23"
+$ScriptVersion = "v0.0.24"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -467,6 +467,72 @@ function Get-PortListeners {
     return $results
 }
 
+function Test-IsOtokumanProcess {
+    param(
+        [string]$ProcessName,
+        [string]$ProcessPath = "",
+        [string]$TargetInstallDir = $InstallDir,
+        [string]$ScriptRootDir = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($ProcessName)) { return $false }
+
+    # otokuman* is unique to this application
+    if ($ProcessName -match '^otokuman([-_].*)?$') {
+        return $true
+    }
+
+    # updater* is a generic name used by third-party software (e.g. Acronis, Adobe, Google);
+    # ONLY match updater processes whose executable path belongs to otokuman.
+    if ($ProcessName -match '^updater([-_].*)?$') {
+        if ([string]::IsNullOrWhiteSpace($ProcessPath)) {
+            return $false
+        }
+        $normPath = $ProcessPath.Trim()
+        try { $normPath = [System.IO.Path]::GetFullPath($normPath) } catch {}
+
+        $allowedDirs = @()
+        if (-not [string]::IsNullOrWhiteSpace($TargetInstallDir)) { $allowedDirs += $TargetInstallDir }
+        if (-not [string]::IsNullOrWhiteSpace($ScriptRootDir)) { $allowedDirs += $ScriptRootDir }
+        foreach ($d in $allowedDirs) {
+            try {
+                $normDir = [System.IO.Path]::GetFullPath($d).TrimEnd('\') + '\'
+                if ($normPath.StartsWith($normDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    return $true
+                }
+            } catch {}
+        }
+        if ($normPath -match '(?i)[\\/]otokuman([^\\/]*[\\/]|$)') {
+            return $true
+        }
+        return $false
+    }
+
+    return $false
+}
+
+function Get-OtokumanProcesses {
+    param([string]$FilterName = "")
+    $rootDir = ""
+    if ($PSScriptRoot) {
+        try { $rootDir = Split-Path -Parent $PSScriptRoot } catch {}
+    }
+    $matched = @()
+    $all = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.ProcessName -match '^(otokuman|updater)([-_].*)?$'
+    })
+    foreach ($p in $all) {
+        if ($FilterName -and ($p.ProcessName -notmatch "^${FilterName}([-_].*)?$")) {
+            continue
+        }
+        $pPath = ""
+        try { if ($p.Path) { $pPath = $p.Path } } catch {}
+        if (Test-IsOtokumanProcess -ProcessName $p.ProcessName -ProcessPath $pPath -TargetInstallDir $InstallDir -ScriptRootDir $rootDir) {
+            $matched += $p
+        }
+    }
+    return $matched
+}
+
 function Stop-OtokumanRuntime {
     param([string]$CfgPath = (Join-Path $DataDir "config.yaml"))
 
@@ -484,10 +550,8 @@ function Stop-OtokumanRuntime {
         }
     }
 
-    # Stop any otokuman* / updater* processes (including manually started copies such as otokuman-win-x64.exe)
-    $allProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.ProcessName -match '^(otokuman|updater)([-_].*)?$'
-    })
+    # Stop only otokuman-owned otokuman*/updater* processes (never touch unrelated third-party updater.exe)
+    $allProcs = @(Get-OtokumanProcesses)
     foreach ($p in $allProcs) {
         $pPath = "(不明)"
         try { if ($p.Path) { $pPath = $p.Path } } catch {}
@@ -513,9 +577,7 @@ function Stop-OtokumanRuntime {
 
     if (-not $WhatIfPreference) {
         for ($i = 0; $i -lt 15; $i++) {
-            $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-                $_.ProcessName -match '^(otokuman|updater)([-_].*)?$'
-            })
+            $left = @(Get-OtokumanProcesses)
             if ($left.Count -eq 0) { break }
             Start-Sleep -Milliseconds 300
         }
@@ -725,12 +787,12 @@ function Start-OtokumanServices {
     param([string]$CfgPath, [string]$ExpectedVersion = "", [switch]$ForceReRegister)
     Ensure-ServicesRegistered -ForceReRegister:$ForceReRegister
 
-    # Clear stray manually-started processes before starting Windows services
+    # Clear stray manually-started otokuman-owned processes before starting Windows services
     foreach ($procName in @("otokuman", "updater")) {
         $svcName = if ($procName -eq "otokuman") { $WebappServiceName } else { $UpdaterServiceName }
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
         if (-not $svcObj -or $svcObj.Status -ne 'Running') {
-            $stray = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match "^${procName}([-_].*)?$" })
+            $stray = @(Get-OtokumanProcesses -FilterName $procName)
             foreach ($p in $stray) {
                 if ($PSCmdlet.ShouldProcess("$($p.ProcessName) (PID=$($p.Id))", "手動起動プロセスの終了")) {
                     Write-SetupLog "INFO" "サービス外で起動していた $($p.ProcessName) (PID=$($p.Id)) を終了します..."
@@ -791,7 +853,7 @@ function Show-OtokumanStatus {
             Write-Host "  サービス $svcName : 未登録"
         }
     }
-    $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(otokuman|updater)([-_].*)?$' })
+    $procs = @(Get-OtokumanProcesses)
     if ($procs.Count -eq 0) {
         Write-Host "  稼働中プロセス       : なし"
     } else {
@@ -973,10 +1035,80 @@ function Get-RecommendedOcrModel {
     }
 }
 
+function Get-ConfigOcrIndent {
+    param([string[]]$Lines)
+    $inOcr = $false
+    $anchorIndent = ""
+    $providerIndent = ""
+    $firstIndent = ""
+    foreach ($line in $Lines) {
+        if ($line -match '^[A-Za-z0-9_]+:') {
+            if ($inOcr) { break }
+            $inOcr = ($line -match '^ocr:\s*$')
+            continue
+        }
+        if (-not $inOcr) { continue }
+        if ($line -match '^\s*(#.*)?$') { continue }
+        if ($line -match '^([ \t]+)([A-Za-z0-9_]+)\s*:') {
+            $ind = $Matches[1]
+            $key = $Matches[2]
+            if (-not $firstIndent) { $firstIndent = $ind }
+            if ($key -in @('base_url', 'timeout_sec', 'max_image_px', 'keep_alive', 'rate_limit_per_min', 'save_raw_text')) {
+                $anchorIndent = $ind
+                break
+            }
+            if ($key -eq 'provider' -and (-not $providerIndent)) {
+                $providerIndent = $ind
+            }
+        }
+    }
+    if ($anchorIndent) { return $anchorIndent }
+    if ($providerIndent) { return $providerIndent }
+    if ($firstIndent) { return $firstIndent }
+    return "  "
+}
+
+function Repair-ConfigOcrIndentation {
+    param([string]$CfgPath)
+    if ([string]::IsNullOrWhiteSpace($CfgPath) -or (-not (Test-Path $CfgPath))) { return $false }
+    $lines = @(Get-Content -Path $CfgPath -Encoding UTF8)
+    if ($lines.Count -eq 0) { return $false }
+
+    $ocrIndent = Get-ConfigOcrIndent -Lines $lines
+    $out = New-Object System.Collections.Generic.List[string]
+    $inOcr = $false
+    $repaired = $false
+
+    foreach ($line in $lines) {
+        if ($line -match '^[A-Za-z0-9_]+:') {
+            $inOcr = ($line -match '^ocr:\s*$')
+            $out.Add($line)
+            continue
+        }
+        if ($inOcr -and ($line -match '^([ \t]+)([A-Za-z0-9_]+\s*:.*)$')) {
+            $curIndent = $Matches[1]
+            $rest = $Matches[2]
+            if ($curIndent -ne $ocrIndent) {
+                $out.Add("${ocrIndent}${rest}")
+                $repaired = $true
+                continue
+            }
+        }
+        $out.Add($line)
+    }
+
+    if ($repaired) {
+        [System.IO.File]::WriteAllLines($CfgPath, $out, (New-Object System.Text.UTF8Encoding($false)))
+        Write-SetupLog "INFO" "config.yaml の ocr セクションのインデント不整合を自動修復しました。"
+    }
+    return $repaired
+}
+
 function Set-ConfigOcrModel {
     param([string]$CfgPath, [string]$ModelName)
     if (-not (Test-Path $CfgPath)) { return $false }
     $lines = @(Get-Content -Path $CfgPath -Encoding UTF8)
+    $ocrIndent = Get-ConfigOcrIndent -Lines $lines
     $out = New-Object System.Collections.Generic.List[string]
     $inOcr = $false
     $foundOcr = $false
@@ -986,22 +1118,23 @@ function Set-ConfigOcrModel {
         if ($line -match '^[A-Za-z0-9_]+:') {
             # If leaving ocr: section without having found a model: line, insert one right before next section
             if ($inOcr -and (-not $replaced)) {
-                $out.Add("  model: `"$ModelName`"")
+                $out.Add("${ocrIndent}model: `"$ModelName`"")
                 $replaced = $true
             }
             $inOcr = ($line -match '^ocr:\s*$')
             if ($inOcr) { $foundOcr = $true }
         }
-        if ($inOcr -and (-not $replaced) -and ($line -match '^(\s*)model:\s*.*$')) {
-            $indent = $Matches[1]
-            $out.Add("${indent}model: `"$ModelName`"")
+        if ($inOcr -and (-not $replaced) -and ($line -match '^\s*model:\s*.*$')) {
+            $out.Add("${ocrIndent}model: `"$ModelName`"")
             $replaced = $true
+        } elseif ($inOcr -and ($line -match '^([ \t]+)([A-Za-z0-9_]+\s*:.*)$') -and ($Matches[1] -ne $ocrIndent)) {
+            $out.Add("${ocrIndent}$($Matches[2])")
         } else {
             $out.Add($line)
         }
     }
     if ($inOcr -and (-not $replaced)) {
-        $out.Add("  model: `"$ModelName`"")
+        $out.Add("${ocrIndent}model: `"$ModelName`"")
         $replaced = $true
     }
     if (-not $foundOcr) {
@@ -1176,6 +1309,7 @@ function Set-ConfigOcrProvider {
     param([string]$CfgPath, [string]$ProviderName, [string]$PythonBinPath = "")
     if (-not (Test-Path $CfgPath)) { return $false }
     $lines = @(Get-Content -Path $CfgPath -Encoding UTF8)
+    $ocrIndent = Get-ConfigOcrIndent -Lines $lines
     $out = New-Object System.Collections.Generic.List[string]
     $inOcr = $false
     $foundOcr = $false
@@ -1186,25 +1320,27 @@ function Set-ConfigOcrProvider {
     foreach ($line in $lines) {
         if ($line -match '^[A-Za-z0-9_]+:') {
             if ($inOcr) {
-                if (-not $setProv) { $out.Add("  provider: $ProviderName"); $setProv = $true }
-                if (-not $setPy) { $out.Add("  python_bin: $pyYamlVal"); $setPy = $true }
+                if (-not $setProv) { $out.Add("${ocrIndent}provider: $ProviderName"); $setProv = $true }
+                if (-not $setPy) { $out.Add("${ocrIndent}python_bin: $pyYamlVal"); $setPy = $true }
             }
             $inOcr = ($line -match '^ocr:\s*$')
             if ($inOcr) { $foundOcr = $true }
         }
-        if ($inOcr -and (-not $setProv) -and ($line -match '^(\s*)provider:\s*.*$')) {
-            $out.Add("$($Matches[1])provider: $ProviderName")
+        if ($inOcr -and (-not $setProv) -and ($line -match '^\s*provider:\s*.*$')) {
+            $out.Add("${ocrIndent}provider: $ProviderName")
             $setProv = $true
-        } elseif ($inOcr -and (-not $setPy) -and ($line -match '^(\s*)python_bin:\s*.*$')) {
-            $out.Add("$($Matches[1])python_bin: $pyYamlVal")
+        } elseif ($inOcr -and (-not $setPy) -and ($line -match '^\s*python_bin:\s*.*$')) {
+            $out.Add("${ocrIndent}python_bin: $pyYamlVal")
             $setPy = $true
+        } elseif ($inOcr -and ($line -match '^([ \t]+)([A-Za-z0-9_]+\s*:.*)$') -and ($Matches[1] -ne $ocrIndent)) {
+            $out.Add("${ocrIndent}$($Matches[2])")
         } else {
             $out.Add($line)
         }
     }
     if ($inOcr) {
-        if (-not $setProv) { $out.Add("  provider: $ProviderName"); $setProv = $true }
-        if (-not $setPy) { $out.Add("  python_bin: $pyYamlVal"); $setPy = $true }
+        if (-not $setProv) { $out.Add("${ocrIndent}provider: $ProviderName"); $setProv = $true }
+        if (-not $setPy) { $out.Add("${ocrIndent}python_bin: $pyYamlVal"); $setPy = $true }
     }
     if (-not $foundOcr) {
         $out.Add("")
@@ -1495,6 +1631,8 @@ if (($Start -or $Restart) -and (-not $Upgrade) -and (-not $ForceUpgrade) -and (-
     $cfgPath = Join-Path $DataDir "config.yaml"
     if ($ResetConfig) {
         Reset-ConfigFromExample -CfgPath $cfgPath
+    } elseif (-not $WhatIfPreference) {
+        [void](Repair-ConfigOcrIndentation -CfgPath $cfgPath)
     }
 
     if ($Restart) {
@@ -1698,6 +1836,8 @@ if ($Upgrade -or $ForceUpgrade) {
         $installedWeb = Join-Path $InstallDir "otokuman.exe"
         if (-not (Test-Path $cfgPath)) {
             & $installedWeb check | Out-Null
+        } else {
+            [void](Repair-ConfigOcrIndentation -CfgPath $cfgPath)
         }
         if ($SetupRapidOcr) {
             Invoke-RapidOcrSetup -CfgPath $cfgPath
@@ -1709,7 +1849,10 @@ if ($Upgrade -or $ForceUpgrade) {
         Sync-UpdateStateAfterUpgrade -StateFilePath (Join-Path $DataDir "update_state.json") -InstalledTag $tag
 
         & $installedWeb version
+        $prevUChk = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
         & $installedWeb check
+        $ErrorActionPreference = $prevUChk
 
         # Restart services (on --force-upgrade, force-reregister services so broken/missing services recover cleanly)
         Write-SetupLog "INFO" "アップデート反映のためサービスを起動・再起動します..."
@@ -1738,6 +1881,8 @@ if ($SetupRapidOcr -and (-not $Uninstall)) {
     $cfgPath = Join-Path $DataDir "config.yaml"
     if ($ResetConfig) {
         Reset-ConfigFromExample -CfgPath $cfgPath
+    } elseif (-not $WhatIfPreference) {
+        [void](Repair-ConfigOcrIndentation -CfgPath $cfgPath)
     }
     Invoke-RapidOcrSetup -CfgPath $cfgPath
 
@@ -1767,6 +1912,8 @@ if (($SetupOcr -or $OcrModel) -and (-not $Uninstall)) {
     $cfgPath = Join-Path $DataDir "config.yaml"
     if ($ResetConfig) {
         Reset-ConfigFromExample -CfgPath $cfgPath
+    } elseif (-not $WhatIfPreference) {
+        [void](Repair-ConfigOcrIndentation -CfgPath $cfgPath)
     }
     Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect $true
 
@@ -2018,6 +2165,8 @@ $webappExe = Join-Path $InstallDir "otokuman.exe"
 if (Test-Path $webappExe) {
     if (-not (Test-Path $cfgPath) -and -not $WhatIfPreference) {
         & $webappExe check | Out-Null
+    } elseif (-not $WhatIfPreference) {
+        [void](Repair-ConfigOcrIndentation -CfgPath $cfgPath)
     }
     # Auto-detect hardware specs, pick recommended VLM model, pull via Ollama, and write ocr.model to config.yaml
     Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect ($OcrModel -ne "")

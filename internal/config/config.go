@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
@@ -241,10 +242,17 @@ func writeDefaultAtomic(path string, cfg *Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("設定ディレクトリの作成に失敗しました: %w", err)
 	}
-	data, err := yaml.Marshal(cfg)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(cfg); err != nil {
+		_ = enc.Close()
 		return fmt.Errorf("設定のシリアライズに失敗しました: %w", err)
 	}
+	if err := enc.Close(); err != nil {
+		return fmt.Errorf("設定のシリアライズ完了に失敗しました: %w", err)
+	}
+	data := buf.Bytes()
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return fmt.Errorf("設定ファイルの書き込みに失敗しました: %w", err)

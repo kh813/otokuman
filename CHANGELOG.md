@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.0.24 (2026-12-13)
+
+- **YAML インデント破損（`yaml: line 17: did not find expected key`）を根本修正＆自動修復**:
+  - Web UI / Go が保存した 4 スペースインデントの `config.yaml` に対して `scripts/setup.ps1` / `scripts/setup.sh` が 2 スペースで `python_bin:` や `model:` を追記して YAML 構文エラーを引き起こす不具合を修正し、既存の `ocr:` セクションのインデント幅を自動検出して維持するよう改善
+  - すでに不整合が生じた `config.yaml` を `--upgrade` / `--setup-rapidocr` / `--restart` / `--start` 実行時に自動検出・修復する `Repair-ConfigOcrIndentation` を追加
+  - `internal/config/config.go` の YAML 出力も `config.yaml.example` と揃えた 2 スペースインデントに統一
+- **他社製 `updater.exe`（Acronis 等）の誤検出・終了試行を防止**:
+  - `scripts/setup.ps1` のプロセス検出 (`Test-IsOtokumanProcess` / `Get-OtokumanProcesses`) を厳格化し、`updater.exe` は `INSTALL_DIR` または `otokuman` 配下のパスのみを対象とするよう修正
+- 4 スペース YAML・破損インデント修復・他社製 `updater.exe` 除外の回帰テストを Go / PowerShell (`setup.Tests.ps1`) / Shell (`setup_sh_test.sh`) に追加
+
 ## v0.0.23 (2026-12-13)
 
 - アプリ専用 Python 仮想環境パスを分かりやすい **`INSTALL_DIR/venv`**（Windows: `venv\Scripts\python.exe`、macOS/Linux: `venv/bin/python3`）に統一（旧 `ocr-venv` とも自動互換）

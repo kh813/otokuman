@@ -168,11 +168,61 @@ assert_contains "$CHK_JSON" '"ok": true' "rapidocr_extract.py --check が ok: tr
 INF_JSON="$("$VENV_PY" -X utf8 "$REPO_ROOT/internal/ocr/rapidocr_extract.py" "$TEST_IMG")"
 assert_contains "$INF_JSON" '"ok": true' "rapidocr_extract.py が実画像に対して推論成功 (ok: true) を返すこと"
 
-# Verify Go binary (`otokuman check`) recognizes RapidOCR automatically from INSTALL_DIR/ocr-venv!
+# Verify Go binary (`otokuman check`) recognizes RapidOCR automatically from INSTALL_DIR/venv!
 if [ -x "$TMP_INSTALL/otokuman" ]; then
   GO_CHK="$(OTOKUMAN_INSTALL_DIR="$TMP_INSTALL" OTOKUMAN_DATA_DIR="$TMP_DATA" "$TMP_INSTALL/otokuman" check 2>&1)" || true
   assert_contains "$GO_CHK" "[OK] OCR" "Go バイナリ (otokuman check) がポータブル RapidOCR を [OK] と認識すること"
   assert_contains "$GO_CHK" "rapidocr_onnxruntime" "Go バイナリ (otokuman check) が rapidocr_onnxruntime を検出すること"
+
+  # Regression test: 4-space indented YAML (without python_bin) AND misaligned 2-space python_bin inside 4-space ocr:
+  TMP_DATA_4SP="$TMP_ROOT/data-4space"
+  mkdir -p "$TMP_DATA_4SP"
+  cat > "$TMP_DATA_4SP/config.yaml" << 'EOF'
+server:
+    listen: 127.0.0.1:18080
+auth:
+    mode: none
+ocr:
+    provider: ollama
+    base_url: http://127.0.0.1:11434
+    model: ""
+    timeout_sec: 120
+    max_image_px: 1600
+    keep_alive: 5m
+    rate_limit_per_min: 10
+upload:
+    max_bytes: 10485760
+timezone: Asia/Tokyo
+EOF
+  "$SETUP_SH" --setup-rapidocr --skip-ollama --skip-service --install-dir "$TMP_INSTALL" --data-dir "$TMP_DATA_4SP" >/dev/null 2>&1
+  CFG_4SP="$(cat "$TMP_DATA_4SP/config.yaml")"
+  assert_contains "$CFG_4SP" "    provider: rapidocr" "4スペース YAML: provider が 4 スペースインデントを維持すること"
+  assert_contains "$CFG_4SP" "    python_bin: '$VENV_PY'" "4スペース YAML: 追記された python_bin が 4 スペースインデントになること"
+  GO_CHK_4SP="$(OTOKUMAN_INSTALL_DIR="$TMP_INSTALL" OTOKUMAN_DATA_DIR="$TMP_DATA_4SP" "$TMP_INSTALL/otokuman" check 2>&1)" || true
+  assert_contains "$GO_CHK_4SP" "[OK] OCR" "4スペース YAML 更新後も otokuman check が [OK] OCR を返すこと"
+
+  # Already-broken YAML (2-space python_bin inside 4-space ocr: block)
+  cat > "$TMP_DATA_4SP/config.yaml" << 'EOF'
+server:
+    listen: 127.0.0.1:18080
+auth:
+    mode: none
+ocr:
+    provider: rapidocr
+    base_url: http://127.0.0.1:11434
+    model: "qwen2.5:3b"
+    timeout_sec: 120
+    max_image_px: 1600
+    keep_alive: 5m
+    rate_limit_per_min: 10
+  python_bin: '/stale/path/python3'
+upload:
+    max_bytes: 10485760
+timezone: Asia/Tokyo
+EOF
+  "$SETUP_SH" --setup-rapidocr --skip-ollama --skip-service --install-dir "$TMP_INSTALL" --data-dir "$TMP_DATA_4SP" >/dev/null 2>&1
+  GO_CHK_BROKEN="$(OTOKUMAN_INSTALL_DIR="$TMP_INSTALL" OTOKUMAN_DATA_DIR="$TMP_DATA_4SP" "$TMP_INSTALL/otokuman" check 2>&1)" || true
+  assert_contains "$GO_CHK_BROKEN" "[OK] OCR" "不整合インデントの config.yaml も setup.sh が自動修復し otokuman check が [OK] OCR を返すこと"
 fi
 
 echo ""

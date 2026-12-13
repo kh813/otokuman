@@ -127,6 +127,48 @@ func TestConfigExampleFileIsValid(t *testing.T) {
 	}
 }
 
+func TestSaveUsesTwoSpaceIndentAndLoadsFourSpaceYAML(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+
+	cfg := Default()
+	cfg.OCR.Provider = "rapidocr"
+	cfg.OCR.Model = "qwen2.5:3b"
+	if err := Save(cfgPath, cfg); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	raw := string(mustRead(t, cfgPath))
+	if !strings.Contains(raw, "\n  provider: rapidocr\n") {
+		t.Fatalf("expected 2-space indent in saved config.yaml, got:\n%s", raw)
+	}
+
+	// Also ensure legacy 4-space indented YAML continues to load cleanly
+	fourSpace := strings.Join([]string{
+		"server:",
+		"    listen: 0.0.0.0:8080",
+		"auth:",
+		"    mode: none",
+		"ocr:",
+		"    provider: rapidocr",
+		"    base_url: http://127.0.0.1:11434",
+		"    model: qwen2.5:3b",
+		"    python_bin: '/tmp/venv/bin/python3'",
+		"timezone: Asia/Tokyo",
+		"",
+	}, "\n")
+	legacyPath := filepath.Join(dir, "legacy4.yaml")
+	if err := os.WriteFile(legacyPath, []byte(fourSpace), 0o600); err != nil {
+		t.Fatalf("write legacy4.yaml: %v", err)
+	}
+	loaded, _, err := LoadOrInit(legacyPath)
+	if err != nil {
+		t.Fatalf("LoadOrInit 4-space YAML failed: %v", err)
+	}
+	if loaded.OCR.Provider != "rapidocr" || loaded.OCR.PythonBin != "/tmp/venv/bin/python3" {
+		t.Fatalf("unexpected loaded OCR config: %+v", loaded.OCR)
+	}
+}
+
 func mustRead(t *testing.T, p string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(p)

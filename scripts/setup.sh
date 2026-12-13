@@ -5,7 +5,7 @@
 # INSTALL_DIR/ocr-venv に rapidocr-onnxruntime を自動構築します。
 set -euo pipefail
 
-SCRIPT_VERSION="v0.0.23"
+SCRIPT_VERSION="v0.0.24"
 PY_STANDALONE_TAG="20261211"
 PY_STANDALONE_VER="3.12.16"
 PY_RELEASE_BASE="https://github.com/astral-sh/python-build-standalone/releases/download/${PY_STANDALONE_TAG}"
@@ -191,11 +191,39 @@ update_config_rapidocr() {
   local venv_py="$2"
   local py_exec="$3"
   "$py_exec" - "$cfg_path" "$venv_py" << 'PY'
-import re, sys, os
+import re, sys
+
 cfg_path, venv_py = sys.argv[1], sys.argv[2]
 with open(cfg_path, "r", encoding="utf-8") as f:
     lines = f.read().splitlines()
 
+# Detect canonical child indentation of the ocr: section (handles 2-space, 4-space yaml.v3, or misaligned files)
+def detect_ocr_indent(ls):
+    in_ocr = False
+    anchor = ""
+    prov = ""
+    first = ""
+    for line in ls:
+        if re.match(r"^[A-Za-z0-9_]+:", line):
+            if in_ocr:
+                break
+            in_ocr = bool(re.match(r"^ocr:\s*$", line))
+            continue
+        if not in_ocr or re.match(r"^\s*(#.*)?$", line):
+            continue
+        m = re.match(r"^([ \t]+)([A-Za-z0-9_]+)\s*:", line)
+        if m:
+            ind, key = m.group(1), m.group(2)
+            if not first:
+                first = ind
+            if key in ("base_url", "timeout_sec", "max_image_px", "keep_alive", "rate_limit_per_min", "save_raw_text"):
+                anchor = ind
+                break
+            if key == "provider" and not prov:
+                prov = ind
+    return anchor or prov or first or "  "
+
+ocr_indent = detect_ocr_indent(lines)
 out = []
 in_ocr = False
 found_ocr = False
@@ -207,30 +235,33 @@ for line in lines:
     if re.match(r"^[A-Za-z0-9_]+:", line):
         if in_ocr:
             if not set_prov:
-                out.append("  provider: rapidocr")
+                out.append(f"{ocr_indent}provider: rapidocr")
                 set_prov = True
             if not set_py:
-                out.append(f"  python_bin: {py_val}")
+                out.append(f"{ocr_indent}python_bin: {py_val}")
                 set_py = True
         in_ocr = bool(re.match(r"^ocr:\s*$", line))
         if in_ocr:
             found_ocr = True
-    if in_ocr and not set_prov and re.match(r"^(\s*)provider:\s*.*$", line):
-        indent = re.match(r"^(\s*)", line).group(1)
-        out.append(f"{indent}provider: rapidocr")
+        out.append(line)
+        continue
+    if in_ocr and not set_prov and re.match(r"^\s*provider:\s*.*$", line):
+        out.append(f"{ocr_indent}provider: rapidocr")
         set_prov = True
-    elif in_ocr and not set_py and re.match(r"^(\s*)python_bin:\s*.*$", line):
-        indent = re.match(r"^(\s*)", line).group(1)
-        out.append(f"{indent}python_bin: {py_val}")
+    elif in_ocr and not set_py and re.match(r"^\s*python_bin:\s*.*$", line):
+        out.append(f"{ocr_indent}python_bin: {py_val}")
         set_py = True
+    elif in_ocr and re.match(r"^([ \t]+)([A-Za-z0-9_]+\s*:.*)$", line):
+        m = re.match(r"^([ \t]+)([A-Za-z0-9_]+\s*:.*)$", line)
+        out.append(f"{ocr_indent}{m.group(2)}")
     else:
         out.append(line)
 
 if in_ocr:
     if not set_prov:
-        out.append("  provider: rapidocr")
+        out.append(f"{ocr_indent}provider: rapidocr")
     if not set_py:
-        out.append(f"  python_bin: {py_val}")
+        out.append(f"{ocr_indent}python_bin: {py_val}")
 if not found_ocr:
     out.extend(["", "ocr:", "  provider: rapidocr", f"  python_bin: {py_val}"])
 
