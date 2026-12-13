@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.0.9 (2026-12-13)
+
+- `scripts/setup.ps1` に PC ハードウェア診断（CPU / RAM / GPU・VRAM / 空き容量）に基づく推奨 OCR モデル自動選定＆セットアップ機能（`-SetupOcr` / `-OcrModel`）を追加
+  - RAM 24GB 以上または VRAM 8GB 以上: `qwen2.5vl:7b`
+  - RAM 12GB 以上または VRAM 4GB 以上: `qwen2.5vl:3b`
+  - 省メモリ環境: `gemma3:4b`
+- Ollama 自動起動・`ollama pull`・`config.yaml` の `ocr.model` 自動設定・`otokuman` サービス再起動・`/readyz` OCR 疎通確認まで一括実行
+
 ## v0.0.8 (2026-12-13)
 
 - `config.yaml.example` の既定値から未設定時の Cloudflare ダミードメインを除去 (`team_domain: ""`) し、ローカル／LAN IP アクセス向け設定を明確化

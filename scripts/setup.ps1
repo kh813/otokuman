@@ -18,6 +18,9 @@ param(
     [switch]$ForceUpgrade,
     [Alias('-reset-config', 'reset-config')]
     [switch]$ResetConfig,
+    [Alias('-setup-ocr', 'setup-ocr')]
+    [switch]$SetupOcr,
+    [string]$OcrModel = "",
     [string]$TargetVersion = "",
     [string]$InstallDir = "$env:ProgramFiles\otokuman",
     [string]$DataDir = "$env:ProgramData\otokuman",
@@ -156,6 +159,247 @@ function Set-LanFirewallRule {
     }
 }
 
+function Find-OllamaExe {
+    $cmd = Get-Command ollama -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) {
+        return $cmd.Source
+    }
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"),
+        (Join-Path $env:ProgramFiles "Ollama\ollama.exe")
+    )
+    foreach ($p in $candidates) {
+        if ($p -and (Test-Path $p)) {
+            return $p
+        }
+    }
+    return $null
+}
+
+function Get-RecommendedOcrModel {
+    param([string]$ModelsDir)
+
+    $ramGB = 0.0
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+        if ($cs -and $cs.TotalPhysicalMemory) {
+            $ramGB = [math]::Round(($cs.TotalPhysicalMemory / 1GB), 1)
+        }
+    } catch {}
+
+    $cpuName = "不明"
+    try {
+        $cpu = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop) | Select-Object -First 1
+        if ($cpu -and $cpu.Name) { $cpuName = $cpu.Name.Trim() }
+    } catch {}
+
+    $gpuNames = @()
+    $maxVramGB = 0.0
+    try {
+        $gpus = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop)
+        foreach ($g in $gpus) {
+            if ($g.Name) { $gpuNames += $g.Name.Trim() }
+            if ($g.AdapterRAM) {
+                $v = [math]::Round(($g.AdapterRAM / 1GB), 1)
+                if ($v -gt $maxVramGB) { $maxVramGB = $v }
+            }
+        }
+    } catch {}
+
+    # Check actual VRAM for NVIDIA GPUs (Win32_VideoController AdapterRAM caps at 4GB)
+    if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+        try {
+            $nvOut = & nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null
+            foreach ($line in @($nvOut)) {
+                $mb = 0
+                if ([int]::TryParse(($line.ToString().Trim()), [ref]$mb)) {
+                    $gb = [math]::Round(($mb / 1024.0), 1)
+                    if ($gb -gt $maxVramGB) { $maxVramGB = $gb }
+                }
+            }
+        } catch {}
+    }
+
+    $freeDiskGB = 0.0
+    try {
+        $rootDrive = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($ModelsDir))
+        $driveLetter = $rootDrive.TrimEnd('\', ':')
+        $drv = Get-PSDrive -Name $driveLetter -ErrorAction Stop
+        if ($drv -and $null -ne $drv.Free) {
+            $freeDiskGB = [math]::Round(($drv.Free / 1GB), 1)
+        }
+    } catch {}
+
+    $hasIntelGpu = ($gpuNames | Where-Object { $_ -match 'Intel|Arc|Iris|UHD' } | Measure-Object).Count -gt 0
+    $hasDiscreteGpu = ($gpuNames | Where-Object { $_ -match 'NVIDIA|GeForce|RTX|Radeon RX' } | Measure-Object).Count -gt 0
+
+    $model = ""
+    $reason = ""
+    if ($freeDiskGB -gt 0 -and $freeDiskGB -lt 5.0) {
+        throw "モデル保存先 ($ModelsDir) の空き容量が不足しています (${freeDiskGB} GB)。最低 5GB 以上の空き容量を確保してください。"
+    } elseif (($ramGB -ge 24.0 -or $maxVramGB -ge 8.0) -and ($freeDiskGB -eq 0 -or $freeDiskGB -ge 10.0)) {
+        $model = "qwen2.5vl:7b"
+        $reason = "メモリ ${ramGB}GB / GPU環境十分なため、日本語優待券の読み取り精度が高い 7B VLM を選択"
+    } elseif ($ramGB -ge 12.0 -or $maxVramGB -ge 4.0) {
+        $model = "qwen2.5vl:3b"
+        $reason = "メモリ ${ramGB}GB 向けに、軽量かつ日本語 OCR 精度と速度のバランスが良い 3B VLM を選択"
+    } else {
+        $model = "gemma3:4b"
+        $reason = "省メモリ環境 (${ramGB}GB) 向けに小型マルチモーダルモデルを選択"
+    }
+
+    return [PSCustomObject]@{
+        CpuName        = $cpuName
+        RamGB          = $ramGB
+        GpuSummary     = if ($gpuNames.Count -gt 0) { $gpuNames -join " / " } else { "検出なし" }
+        VramGB         = $maxVramGB
+        FreeDiskGB     = $freeDiskGB
+        HasIntelGpu    = $hasIntelGpu
+        HasDiscreteGpu = $hasDiscreteGpu
+        Model          = $model
+        Reason         = $reason
+    }
+}
+
+function Set-ConfigOcrModel {
+    param([string]$CfgPath, [string]$ModelName)
+    if (-not (Test-Path $CfgPath)) { return }
+    $lines = Get-Content -Path $CfgPath -Encoding UTF8
+    $out = New-Object System.Collections.Generic.List[string]
+    $inOcr = $false
+    $replaced = $false
+
+    foreach ($line in $lines) {
+        if ($line -match '^[A-Za-z0-9_]+:') {
+            $inOcr = ($line -match '^ocr:\s*$')
+        }
+        if ($inOcr -and (-not $replaced) -and ($line -match '^(\s*)model:\s*.*$')) {
+            $indent = $Matches[1]
+            $out.Add("${indent}model: `"$ModelName`"")
+            $replaced = $true
+        } else {
+            $out.Add($line)
+        }
+    }
+    if ($replaced) {
+        [System.IO.File]::WriteAllLines($CfgPath, $out, (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
+
+function Ensure-OllamaRunning {
+    param([string]$OllamaExePath)
+    try {
+        $null = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2
+        return $true
+    } catch {}
+
+    Write-SetupLog "INFO" "Ollama サービスを起動します..."
+    $env:OLLAMA_HOST = "127.0.0.1:11434"
+    $env:OLLAMA_VULKAN = "1"
+    $env:OLLAMA_KEEP_ALIVE = "5m"
+    $env:OLLAMA_NUM_PARALLEL = "1"
+    $env:OLLAMA_MODELS = $OllamaModelsDir
+
+    $task = Get-ScheduledTask -TaskName $OllamaTaskName -ErrorAction SilentlyContinue
+    if ($task) {
+        try { Start-ScheduledTask -TaskName $OllamaTaskName -ErrorAction SilentlyContinue } catch {}
+    } else {
+        Start-Process -FilePath $OllamaExePath -ArgumentList "serve" -WindowStyle Hidden
+    }
+
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Seconds 1
+        try {
+            $null = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2
+            Write-SetupLog "INFO" "Ollama の起動を確認しました (127.0.0.1:11434)。"
+            return $true
+        } catch {}
+    }
+
+    # Fallback: launch serve directly if scheduled task didn't start
+    Start-Process -FilePath $OllamaExePath -ArgumentList "serve" -WindowStyle Hidden
+    for ($i = 0; $i -lt 15; $i++) {
+        Start-Sleep -Seconds 1
+        try {
+            $null = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2
+            Write-SetupLog "INFO" "Ollama の起動を確認しました (127.0.0.1:11434)。"
+            return $true
+        } catch {}
+    }
+    return $false
+}
+
+function Invoke-OcrAutoSetup {
+    param([string]$CfgPath, [string]$RequestedModel, [bool]$ForceSelect)
+
+    if ($SkipOllama) {
+        Write-SetupLog "INFO" "-SkipOllama が指定されているため OCR モデル設定をスキップします。"
+        return
+    }
+
+    $exe = Find-OllamaExe
+    if (-not $exe) {
+        Write-SetupLog "WARN" "Ollama が見つからないため OCR モデルの自動セットアップをスキップします。"
+        return
+    }
+
+    # Check if config.yaml already has a model configured
+    $existingModel = ""
+    if (Test-Path $CfgPath) {
+        $mLine = Select-String -Path $CfgPath -Pattern '^\s*model:\s*"?([^"#\s]+)"?' | Select-Object -First 1
+        if ($mLine -and $mLine.Matches[0].Groups[1].Value) {
+            $existingModel = $mLine.Matches[0].Groups[1].Value
+        }
+    }
+
+    $hw = Get-RecommendedOcrModel -ModelsDir $OllamaModelsDir
+    Write-Host ""
+    Write-Host "---------------- ハードウェア診断 (OCR モデル選定) ----------------"
+    Write-Host "  CPU       : $($hw.CpuName)"
+    Write-Host "  メモリ    : $($hw.RamGB) GB"
+    Write-Host "  GPU       : $($hw.GpuSummary)"
+    Write-Host "  空き容量  : $($hw.FreeDiskGB) GB ($OllamaModelsDir)"
+    Write-Host "  推奨モデル: $($hw.Model)"
+    Write-Host "  選定理由  : $($hw.Reason)"
+    Write-Host "-------------------------------------------------------------------"
+
+    $targetModel = $RequestedModel
+    if (-not $targetModel) {
+        if ($existingModel -and (-not $ForceSelect)) {
+            $targetModel = $existingModel
+            Write-SetupLog "INFO" "config.yaml に既存の ocr.model ($existingModel) が設定されているため維持します。"
+        } else {
+            $targetModel = $hw.Model
+        }
+    }
+
+    if ($WhatIfPreference) {
+        Write-Host "WhatIf: Ollama を起動してモデル '$targetModel' を pull し、$CfgPath の ocr.model を更新します。"
+        return
+    }
+
+    if (-not (Test-Path $OllamaModelsDir)) {
+        New-Item -ItemType Directory -Path $OllamaModelsDir -Force | Out-Null
+    }
+    if (-not (Ensure-OllamaRunning -OllamaExePath $exe)) {
+        Write-SetupLog "WARN" "Ollama (127.0.0.1:11434) の起動を確認できませんでした。手動で 'ollama serve' と 'ollama pull $targetModel' を実行してください。"
+        return
+    }
+
+    Write-SetupLog "INFO" "OCR モデル '$targetModel' を取得します（初回は数GBのダウンロードに数分かかります）..."
+    $env:OLLAMA_HOST = "127.0.0.1:11434"
+    & $exe pull $targetModel
+    if ($LASTEXITCODE -ne 0) {
+        Write-SetupLog "WARN" "ollama pull $targetModel に失敗しました (exit code: $LASTEXITCODE)。後で再実行してください。"
+        return
+    }
+
+    if (Test-Path $CfgPath) {
+        Set-ConfigOcrModel -CfgPath $CfgPath -ModelName $targetModel
+        Write-SetupLog "INFO" "config.yaml の ocr.model を '$targetModel' に設定しました。"
+    }
+}
+
 # ==============================================================================
 # FORCE UPGRADE MODE (Download latest GitHub Release, verify SHA-256 & selftest, swap binaries)
 # ==============================================================================
@@ -272,6 +516,10 @@ if ($ForceUpgrade) {
 
         Set-LanFirewallRule
 
+        if ($SetupOcr -or $OcrModel) {
+            Invoke-OcrAutoSetup -CfgPath (Join-Path $DataDir "config.yaml") -RequestedModel $OcrModel -ForceSelect $true
+        }
+
         # Always start services after upgrade so the web app is immediately accessible on LAN IP
         foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
             $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
@@ -307,6 +555,41 @@ if ($ForceUpgrade) {
     } finally {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
+    exit 0
+}
+
+# ==============================================================================
+# STANDALONE OCR AUTO-SETUP MODE (-SetupOcr without full install/upgrade)
+# ==============================================================================
+if ($SetupOcr -and (-not $Uninstall)) {
+    Write-SetupLog "INFO" "ハードウェアスペック診断と OCR モデルの自動セットアップを開始します。"
+    $cfgPath = Join-Path $DataDir "config.yaml"
+    Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect $true
+
+    $wSvc = Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue
+    if ($wSvc -and -not $WhatIfPreference) {
+        try {
+            if ($wSvc.Status -eq 'Running') {
+                Restart-Service -Name $WebappServiceName -Force -ErrorAction Stop
+            } else {
+                Start-Service -Name $WebappServiceName -ErrorAction Stop
+            }
+            Write-SetupLog "INFO" "otokuman サービスを再起動して OCR 設定を反映しました。"
+        } catch {
+            Write-SetupLog "WARN" "otokuman サービスの再起動に失敗しました: $($_.Exception.Message)"
+        }
+    }
+
+    $installedWeb = Join-Path $InstallDir "otokuman.exe"
+    if ((Test-Path $installedWeb) -and -not $WhatIfPreference) {
+        & $installedWeb check
+        Start-Sleep -Seconds 2
+        try {
+            $rz = Invoke-RestMethod -Uri "http://127.0.0.1:8080/readyz" -TimeoutSec 5
+            Write-SetupLog "INFO" "レディネス確認: ocr_ready=$($rz.ocr_ready) ($($rz.ocr_detail))"
+        } catch {}
+    }
+    Show-AccessURLs $cfgPath
     exit 0
 }
 
@@ -423,23 +706,6 @@ foreach ($d in $dataSubDirs) {
 }
 
 Write-SetupLog "INFO" "otokuman セットアップを開始します (INSTALL_DIR=$InstallDir, DATA_DIR=$DataDir)"
-
-function Find-OllamaExe {
-    $cmd = Get-Command ollama -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) {
-        return $cmd.Source
-    }
-    $candidates = @(
-        (Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"),
-        (Join-Path $env:ProgramFiles "Ollama\ollama.exe")
-    )
-    foreach ($p in $candidates) {
-        if ($p -and (Test-Path $p)) {
-            return $p
-        }
-    }
-    return $null
-}
 
 # 2. Check / install Ollama (checks PATH + standard install paths; skips if already installed)
 $ollamaExe = Find-OllamaExe
@@ -585,18 +851,13 @@ if (Test-Path $webappExe) {
             sc.exe failure $WebappServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
         }
     }
-    # Pull configured ocr.model if specified in config.yaml
+    # Ensure config.yaml exists before auto-selecting OCR model
     $cfgPath = Join-Path $DataDir "config.yaml"
-    if (-not $SkipOllama -and (Test-Path $cfgPath)) {
-        $modelLine = Select-String -Path $cfgPath -Pattern '^\s*model:\s*"?([^"#\s]+)"?' | Select-Object -First 1
-        if ($modelLine -and $modelLine.Matches[0].Groups[1].Value) {
-            $modelName = $modelLine.Matches[0].Groups[1].Value
-            if (-not $ollamaExe) { $ollamaExe = Find-OllamaExe }
-            if ($ollamaExe -and $PSCmdlet.ShouldProcess($modelName, "Ollama モデル取得 (ollama pull)")) {
-                & $ollamaExe pull $modelName
-            }
-        }
+    if (-not (Test-Path $cfgPath) -and -not $WhatIfPreference) {
+        & $webappExe check | Out-Null
     }
+    # Auto-detect hardware specs, pick recommended VLM model, pull via Ollama, and write ocr.model to config.yaml
+    Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect ($OcrModel -ne "")
 }
 
 if (Test-Path $updaterExe) {

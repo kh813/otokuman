@@ -27,12 +27,16 @@ export OTOKUMAN_DATA_DIR=./data
 GitHub Releases から `otokuman-win-x64.zip` をダウンロードして展開し、展開先フォルダで管理者権限の PowerShell から実行します（何度実行しても安全な冪等構成です）。
 
 ```powershell
-# 新規導入 / 修復（既存 DB・設定・画像は保持。同フォルダの otokuman.exe / updater.exe を自動検出して配置）
+# 新規導入 / 修復（ハードウェアスペックに応じた推奨 OCR モデルの自動取得・設定も実行）
 .\scripts\setup.ps1
+
+# ハードウェアスペックを診断して推奨 OCR モデルを自動セットアップ（単独実行可）
+.\scripts\setup.ps1 -SetupOcr
+# モデルを手動指定する場合: .\scripts\setup.ps1 -SetupOcr -OcrModel qwen2.5vl:3b
 
 # GitHub Releases の最新版を強制取得・SHA-256 検証・selftest してバイナリを強制更新（データは保持）
 .\scripts\setup.ps1 -ForceUpgrade
-# （または .\scripts\setup.ps1 --force-upgrade）
+# OCR セットアップも同時に行う場合: .\scripts\setup.ps1 -ForceUpgrade -SetupOcr
 
 # 変更内容の事前確認
 .\scripts\setup.ps1 -WhatIf
