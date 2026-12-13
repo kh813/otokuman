@@ -268,19 +268,26 @@ function Install-Otokuman {
         }
 
         $deployedCtl = Join-Path $InstallDir "otokuman-ctl.ps1"
-        $ctlArgs = @("-InstallDir", $InstallDir, "-DataDir", $DataDir)
-        if ($SkipOllama) { $ctlArgs += "-SkipOllama" }
+        $ctlParams = @{
+            InstallDir = $InstallDir
+            DataDir    = $DataDir
+        }
+        if ($SkipOllama) { $ctlParams["SkipOllama"] = $true }
 
         Write-Host "[5/5] Running initial setup ($deployedCtl)..." -ForegroundColor Cyan
-        & $deployedCtl @ctlArgs
+        & $deployedCtl @ctlParams
         if ($LASTEXITCODE -ne 0) {
             throw "otokuman-ctl.ps1 failed (exit code: $LASTEXITCODE)."
         }
 
         if ($SetupRapidOcr) {
-            $rapidArgs = @("--setup-rapidocr", "-InstallDir", $InstallDir, "-DataDir", $DataDir)
-            if ($SkipOllama) { $rapidArgs += "-SkipOllama" }
-            & $deployedCtl @rapidArgs
+            $rapidParams = @{
+                SetupRapidOcr = $true
+                InstallDir    = $InstallDir
+                DataDir       = $DataDir
+            }
+            if ($SkipOllama) { $rapidParams["SkipOllama"] = $true }
+            & $deployedCtl @rapidParams
             if ($LASTEXITCODE -ne 0) {
                 throw "RapidOCR setup failed (exit code: $LASTEXITCODE)."
             }
