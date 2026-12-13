@@ -510,25 +510,35 @@ if ($ForceUpgrade) {
         & $newWeb selftest
         if ($LASTEXITCODE -ne 0) { throw "新版の selftest に失敗しました。現行版は変更されていません。" }
 
-        # Stop running services temporarily
-        $wasWebRunning = $false
-        $wasUpdRunning = $false
+        # Stop running services AND any stray manual otokuman/updater processes holding port 8080
         $wSvc = Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue
         if ($wSvc -and $wSvc.Status -eq 'Running') {
-            $wasWebRunning = $true
             Stop-Service -Name $WebappServiceName -Force
         }
         $uSvc = Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue
         if ($uSvc -and $uSvc.Status -eq 'Running') {
-            $wasUpdRunning = $true
             Stop-Service -Name $UpdaterServiceName -Force
         }
+        Get-Process -Name "otokuman" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name "updater" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
 
         if (-not (Test-Path $InstallDir)) {
             New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
         }
         Copy-Item -Path $newWeb -Destination (Join-Path $InstallDir "otokuman.exe") -Force
         Copy-Item -Path $newUpd -Destination (Join-Path $InstallDir "updater.exe") -Force
+
+        # Also refresh binaries next to setup.ps1 (e.g. C:\Shared\otokuman) if they exist there
+        if ($PSScriptRoot) {
+            $rootDir = Split-Path -Parent $PSScriptRoot
+            if ($rootDir -and (Test-Path (Join-Path $rootDir "otokuman.exe"))) {
+                Copy-Item -Path $newWeb -Destination (Join-Path $rootDir "otokuman.exe") -Force -ErrorAction SilentlyContinue
+            }
+            if ($rootDir -and (Test-Path (Join-Path $rootDir "updater.exe"))) {
+                Copy-Item -Path $newUpd -Destination (Join-Path $rootDir "updater.exe") -Force -ErrorAction SilentlyContinue
+            }
+        }
 
         # Also update setup.ps1 and config.yaml.example next to the current script and in DATA_DIR
         $newSetup = Join-Path $extractDir "scripts\setup.ps1"
@@ -583,11 +593,14 @@ if ($ForceUpgrade) {
         & $installedWeb version
         & $installedWeb check
 
-        # Quick local healthz check after service start
+        # Quick local healthz check after service start & verify running version matches target
         Start-Sleep -Seconds 2
         try {
             $hz = Invoke-RestMethod -Uri "http://127.0.0.1:8080/healthz" -TimeoutSec 5
-            Write-SetupLog "INFO" "ヘルスチェック OK (/healthz status=$($hz.status))"
+            Write-SetupLog "INFO" "ヘルスチェック OK (/healthz status=$($hz.status), version=$($hz.version))"
+            if ($hz.version -and ($hz.version -ne $tag)) {
+                Write-SetupLog "WARN" "稼働中バージョン ($($hz.version)) が期待 ($tag) と異なります。別プロセスがポート 8080 を使用していないか確認してください。"
+            }
         } catch {
             Write-SetupLog "WARN" "/healthz にまだ応答がありません（サービス起動中の可能性があります）。"
         }

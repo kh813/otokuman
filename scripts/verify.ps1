@@ -81,3 +81,4 @@ if (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue) {
 }
 
 Write-Host "==> ALL WINDOWS VERIFICATION CHECKS PASSED!"
+exit 0
