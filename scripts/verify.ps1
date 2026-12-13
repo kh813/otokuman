@@ -42,8 +42,14 @@ go build -ldflags "-X otokuman/internal/version.Version=v0.5.0-verify -X otokuma
 & .\bin\otokuman.exe selftest
 & .\bin\updater.exe version
 
+Write-Host "==> 7. PowerShell 5.1 syntax parse check on scripts/setup.ps1"
+if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
+    powershell.exe -NoProfile -Command '$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path .\scripts\setup.ps1), [ref]$null, [ref]$errs); if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }'
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+}
+
 if (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue) {
-    Write-Host "==> 7. PSScriptAnalyzer on scripts/setup.ps1"
+    Write-Host "==> 8. PSScriptAnalyzer on scripts/setup.ps1"
     Invoke-ScriptAnalyzer -Path .\scripts\setup.ps1 -Severity Error
 }
 

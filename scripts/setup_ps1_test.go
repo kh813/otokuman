@@ -44,6 +44,7 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		"winget uninstall",
 		"cloudflared service uninstall",
 		"Remove-Item.*ollama",
+		")?.", // PowerShell 7-only null-conditional breaks Windows PowerShell 5.1
 	}
 	for _, bad := range forbiddenPatterns {
 		if strings.Contains(strings.ToLower(content), strings.ToLower(bad)) {

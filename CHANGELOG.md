@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.0.2 (2026-12-13)
+
+- `otokuman-win-x64.zip` に `scripts/setup.ps1` を同梱
+- `scripts/setup.ps1` が `-BinarySourceDir` 未指定時でも展開フォルダ内の `otokuman.exe` / `updater.exe` を自動検出して配置するよう改善
+
 ## v0.0.1 (2026-12-13)
 
 - 初回リリース（仕様書 `otokuman_v0.5.md` 準拠）

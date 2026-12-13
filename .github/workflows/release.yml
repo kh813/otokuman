@@ -47,9 +47,10 @@ jobs:
           make cross-build VERSION="${GITHUB_REF_NAME}" COMMIT="${GITHUB_SHA::7}" UPDATE_REPO="${GITHUB_REPOSITORY}" UPDATE_PUBKEY="${UPDATE_PUBKEY}"
           mkdir -p release_assets
 
-          mkdir -p pkg_win
+          mkdir -p pkg_win/scripts
           cp dist/otokuman-win-x64.exe pkg_win/otokuman.exe
           cp dist/updater-win-x64.exe pkg_win/updater.exe
+          cp scripts/setup.ps1 pkg_win/scripts/setup.ps1
           cp README.md pkg_win/README.md
           (cd pkg_win && zip -r ../release_assets/otokuman-win-x64.zip .)
 
@@ -108,6 +109,7 @@ jobs:
         shell: pwsh
         run: |
           Expand-Archive -Path .\release_assets\otokuman-win-x64.zip -DestinationPath .\smoke_win -Force
+          if (-not (Test-Path .\smoke_win\scripts\setup.ps1)) { throw "scripts/setup.ps1 missing from Windows ZIP" }
           $env:OTOKUMAN_DATA_DIR = Join-Path $env:RUNNER_TEMP "otokuman-smoke-data"
           & .\smoke_win\otokuman.exe version
           & .\smoke_win\otokuman.exe selftest

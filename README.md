@@ -24,11 +24,11 @@ export OTOKUMAN_DATA_DIR=./data
 
 ## Windows Native 本番セットアップ
 
-管理者権限の PowerShell で実行します（何度実行しても安全な冪等構成です）。
+GitHub Releases から `otokuman-win-x64.zip` をダウンロードして展開し、展開先フォルダで管理者権限の PowerShell から実行します（何度実行しても安全な冪等構成です）。
 
 ```powershell
-# 新規導入 / 修復（既存 DB・設定・画像は保持）
-.\scripts\setup.ps1 -BinarySourceDir .\dist
+# 新規導入 / 修復（既存 DB・設定・画像は保持。同フォルダの otokuman.exe / updater.exe を自動検出して配置）
+.\scripts\setup.ps1
 
 # 変更内容の事前確認
 .\scripts\setup.ps1 -WhatIf

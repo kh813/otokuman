@@ -253,8 +253,9 @@ foreach ($kv in $envVars.GetEnumerator()) {
 
 # 4. Register login-independent Ollama startup task with restart on failure
 if ($PSCmdlet.ShouldProcess($OllamaTaskName, "Ollama 常駐タスク登録（ログオン不要・異常終了時再起動）")) {
-    $ollamaExe = (Get-Command ollama -ErrorAction SilentlyContinue)?.Source
-    if ($ollamaExe) {
+    $ollamaCmd2 = Get-Command ollama -ErrorAction SilentlyContinue
+    if ($ollamaCmd2 -and $ollamaCmd2.Source) {
+        $ollamaExe = $ollamaCmd2.Source
         $action = New-ScheduledTaskAction -Execute $ollamaExe -Argument "serve"
         $trigger = New-ScheduledTaskTrigger -AtStartup
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
@@ -263,7 +264,15 @@ if ($PSCmdlet.ShouldProcess($OllamaTaskName, "Ollama 常駐タスク登録（ロ
     }
 }
 
-# 5. Create INSTALL_DIR and copy binaries if BinarySourceDir provided
+# 5. Create INSTALL_DIR and copy binaries (auto-detect unzipped release folder if BinarySourceDir is omitted)
+if (-not $BinarySourceDir) {
+    $parentDir = Split-Path -Parent $PSScriptRoot
+    if ($parentDir -and (Test-Path (Join-Path $parentDir "otokuman.exe"))) {
+        $BinarySourceDir = $parentDir
+    } elseif (Test-Path (Join-Path $PSScriptRoot "otokuman.exe")) {
+        $BinarySourceDir = $PSScriptRoot
+    }
+}
 if (-not (Test-Path $InstallDir)) {
     if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR 作成")) {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
