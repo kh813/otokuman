@@ -320,3 +320,94 @@ func TestMediaUploadCommitCleanupAndOCRRateLimit(t *testing.T) {
 		t.Fatalf("committed image should remain on disk: %v", err)
 	}
 }
+
+func TestOCRModelListAndHotSwitch(t *testing.T) {
+	tmp := t.TempDir()
+	layout := paths.Layout{InstallDir: filepath.Join(tmp, "install"), DataDir: filepath.Join(tmp, "data")}
+	if err := layout.EnsureDataDirs(); err != nil {
+		t.Fatal(err)
+	}
+
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": []map[string]any{
+					{"name": "qwen2.5vl:7b", "size": 6000000000, "details": map[string]any{"parameter_size": "7B", "family": "qwen25vl"}},
+					{"name": "qwen2.5vl:3b", "size": 3200000000, "details": map[string]any{"parameter_size": "3B", "family": "qwen25vl"}},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ollamaSrv.Close()
+
+	cfg := config.Default()
+	cfg.Auth.Mode = "none"
+	cfg.OCR.Provider = "ollama"
+	cfg.OCR.BaseURL = ollamaSrv.URL
+	cfg.OCR.Model = ""
+	if err := config.Save(layout.ConfigFile(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := db.Open(layout.DBFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	fc := clock.NewFixed(time.Date(2026, 12, 13, 12, 0, 0, 0, clock.JST()))
+	if _, _, err := database.Migrate(context.Background(), "", fc); err != nil {
+		t.Fatal(err)
+	}
+	repository := repo.New(database, fc)
+
+	prov, err := ocr.NewProvider(cfg.OCR, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(layout, cfg, repository, prov, fc, nil)
+	defer svc.Close()
+
+	srv := api.NewServer(cfg, repository, auth.NewVerifier(cfg.Auth), nil,
+		api.WithMediaHandler(svc),
+		api.WithOllamaChecker(svc),
+	)
+
+	// 1. GET /api/ocr/models lists installed Ollama models and shows ocr_ready=false while model=""
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ocr/models", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/ocr/models = %d %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		CurrentModel    string          `json:"current_model"`
+		OCRReady        bool            `json:"ocr_ready"`
+		InstalledModels []ocr.ModelInfo `json:"installed_models"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if listResp.OCRReady || len(listResp.InstalledModels) != 2 {
+		t.Fatalf("unexpected initial models response: %+v", listResp)
+	}
+
+	// 2. PUT /api/ocr/model hot-switches to qwen2.5vl:7b, persists to config.yaml, and becomes ready immediately
+	reqPut := httptest.NewRequest(http.MethodPut, "/api/ocr/model", strings.NewReader(`{"model":"qwen2.5vl:7b"}`))
+	reqPut.Header.Set("Content-Type", "application/json")
+	reqPut.Header.Set(api.HeaderRequestedWith, "otokuman")
+	recPut := httptest.NewRecorder()
+	srv.ServeHTTP(recPut, reqPut)
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("PUT /api/ocr/model = %d %s", recPut.Code, recPut.Body.String())
+	}
+	if !strings.Contains(recPut.Body.String(), `"ocr_ready":true`) {
+		t.Fatalf("expected ocr_ready=true after switching model, got %s", recPut.Body.String())
+	}
+
+	// Verify persisted to config.yaml on disk
+	reloaded, _, err := config.LoadOrInit(layout.ConfigFile())
+	if err != nil || reloaded.OCR.Model != "qwen2.5vl:7b" {
+		t.Fatalf("config.yaml not persisted: model=%q err=%v", reloaded.OCR.Model, err)
+	}
+}

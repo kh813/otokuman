@@ -29,6 +29,9 @@ type MediaHandler interface {
 	HandleStartOCR(w http.ResponseWriter, r *http.Request)
 	HandleGetOCRJob(w http.ResponseWriter, r *http.Request)
 	HandleGetImage(w http.ResponseWriter, r *http.Request)
+	HandleListOCRModels(w http.ResponseWriter, r *http.Request)
+	HandleUpdateOCRModel(w http.ResponseWriter, r *http.Request)
+	CurrentModel() string
 	CommitImagesForVoucher(ctx context.Context, voucherID int64, imageIDs []int64) error
 }
 
@@ -152,6 +155,8 @@ func (s *Server) registerRoutes() {
 	// Media & OCR (Phase 4)
 	s.mux.HandleFunc("POST /api/uploads", s.wrapMedia(func(h MediaHandler, w http.ResponseWriter, r *http.Request) { h.HandleUpload(w, r) }))
 	s.mux.HandleFunc("POST /api/uploads/{id}/ocr", s.wrapMedia(func(h MediaHandler, w http.ResponseWriter, r *http.Request) { h.HandleStartOCR(w, r) }))
+	s.mux.HandleFunc("GET /api/ocr/models", s.wrapMedia(func(h MediaHandler, w http.ResponseWriter, r *http.Request) { h.HandleListOCRModels(w, r) }))
+	s.mux.HandleFunc("PUT /api/ocr/model", s.wrapMedia(func(h MediaHandler, w http.ResponseWriter, r *http.Request) { h.HandleUpdateOCRModel(w, r) }))
 	s.mux.HandleFunc("GET /api/ocr/{job_id}", s.wrapMedia(func(h MediaHandler, w http.ResponseWriter, r *http.Request) { h.HandleGetOCRJob(w, r) }))
 	s.mux.HandleFunc("GET /api/images/{id}", s.wrapMedia(func(h MediaHandler, w http.ResponseWriter, r *http.Request) { h.HandleGetImage(w, r) }))
 
@@ -258,12 +263,16 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 			hasNotifyFail = failed
 		}
 	}
+	ocrModel := s.cfg.OCR.Model
+	if s.mediaHandler != nil {
+		ocrModel = s.mediaHandler.CurrentModel()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":                  version.Version,
 		"commit":                   version.Commit,
 		"ocr_ready":                ocrReady,
 		"ocr_detail":               ocrDetail,
-		"ocr_model":                s.cfg.OCR.Model,
+		"ocr_model":                ocrModel,
 		"notify_enabled":           s.cfg.Notify.Enabled,
 		"notify_time":              s.cfg.Notify.Time,
 		"notify_days_before":       s.cfg.Notify.DaysBefore,

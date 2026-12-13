@@ -935,9 +935,56 @@
       dests = dRes.destinations || [];
     } catch (_) {}
 
+    let ocrModels = { current_model: '', ocr_ready: false, ocr_detail: '', ollama_error: '', installed_models: [], recommended_models: [] };
+    try {
+      ocrModels = await apiFetch('/api/ocr/models');
+    } catch (_) {}
+
     const up = state.updateStatus;
+    const installedNames = new Set((ocrModels.installed_models || []).map((m) => m.name));
+    const fmtSizeGB = (bytes) => (bytes && bytes > 0 ? ` (${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB)` : '');
+
+    const modelOptions = ['<option value="">未設定（OCR 無効・手動入力のみ）</option>'];
+    (ocrModels.installed_models || []).forEach((m) => {
+      const sel = ocrModels.current_model === m.name ? 'selected' : '';
+      const param = m.parameter_size ? ` / ${m.parameter_size}` : '';
+      modelOptions.push(`<option value="${esc(m.name)}" ${sel}>${esc(m.name)}${esc(param)}${esc(fmtSizeGB(m.size_bytes))}</option>`);
+    });
+    if (ocrModels.current_model && !installedNames.has(ocrModels.current_model)) {
+      modelOptions.push(`<option value="${esc(ocrModels.current_model)}" selected>${esc(ocrModels.current_model)}（Ollama に未導入）</option>`);
+    }
 
     main.innerHTML = `
+      <div class="card" id="ocr-card">
+        <div class="card-header">
+          <h2 style="margin:0;">OCR モデル設定（Ollama）</h2>
+          <span class="badge ${ocrModels.ocr_ready ? 'badge-available' : 'badge-closed'}">${ocrModels.ocr_ready ? '利用可能' : '利用不可'}</span>
+        </div>
+        <div style="font-size:0.88rem;color:var(--muted);margin-bottom:10px;">
+          状態: ${esc(ocrModels.ocr_detail || '未確認')}
+          ${ocrModels.ollama_error ? `<div style="color:var(--danger);margin-top:4px;">Ollama 取得エラー: ${esc(ocrModels.ollama_error)}</div>` : ''}
+        </div>
+        <form id="ocr-model-form">
+          <div class="field">
+            <label for="ocr-model-select">Ollama に導入済みのモデルから選択</label>
+            <select id="ocr-model-select">${modelOptions.join('')}</select>
+          </div>
+          <div id="ocr-model-feedback" style="font-size:0.86rem;color:var(--primary);margin-bottom:8px;"></div>
+          <div class="btn-group">
+            <button type="submit" id="btn-ocr-save" class="btn btn-primary">モデルを保存して即時反映</button>
+            <button type="button" id="btn-ocr-refresh" class="btn btn-secondary">一覧を再読込</button>
+          </div>
+        </form>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);font-size:0.82rem;color:var(--muted);">
+          <div><strong>日本語優待券 OCR 推奨モデル:</strong></div>
+          ${(ocrModels.recommended_models || []).map((rm) => {
+            const has = installedNames.has(rm.name);
+            return `<div>・<code>${esc(rm.name)}</code> ${has ? '<span class="badge badge-available">導入済</span>' : '<span class="badge badge-closed">未導入</span>'} — ${esc(rm.note)}</div>`;
+          }).join('')}
+          ${(ocrModels.installed_models || []).length === 0 ? '<div style="margin-top:6px;">※ モデルが未導入の場合は Windows 管理者 PowerShell で <code>.\\scripts\\setup.ps1 -SetupOcr</code> を実行すると推奨モデルを自動導入できます。</div>' : ''}
+        </div>
+      </div>
+
       <div class="card">
         <h2 style="margin-top:0;">Webhook 通知設定・テスト</h2>
         <p style="font-size:0.85rem;color:var(--muted);">
@@ -992,6 +1039,39 @@
         </div>
       </div>
     `;
+
+    const ocrForm = document.getElementById('ocr-model-form');
+    if (ocrForm) {
+      ocrForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const saveBtn = document.getElementById('btn-ocr-save');
+        const fb = document.getElementById('ocr-model-feedback');
+        const chosen = document.getElementById('ocr-model-select').value;
+        saveBtn.disabled = true;
+        saveBtn.textContent = '保存中...';
+        try {
+          const res = await apiFetch('/api/ocr/model', { method: 'PUT', body: JSON.stringify({ model: chosen }) });
+          const msg = res.model ? `OCR モデルを ${res.model} に切り替えました（${res.ocr_detail}）` : 'OCR モデルを未設定（手動入力のみ）に変更しました';
+          showToast(msg);
+          await renderSettingsView();
+          const newFb = document.getElementById('ocr-model-feedback');
+          if (newFb) newFb.textContent = msg;
+        } catch (err) {
+          if (fb) fb.textContent = '保存エラー: ' + err.message;
+          alert(err.message);
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'モデルを保存して即時反映';
+        }
+      });
+    }
+    const ocrRefresh = document.getElementById('btn-ocr-refresh');
+    if (ocrRefresh) {
+      ocrRefresh.addEventListener('click', async () => {
+        ocrRefresh.disabled = true;
+        ocrRefresh.textContent = '取得中...';
+        await renderSettingsView();
+      });
+    }
 
     document.querySelectorAll('.btn-notify-test').forEach((btn) => {
       btn.addEventListener('click', async () => {

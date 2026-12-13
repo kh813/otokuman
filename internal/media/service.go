@@ -105,6 +105,97 @@ func (s *Service) CheckReady(ctx context.Context) (bool, string) {
 	return s.provider.CheckReady(ctx)
 }
 
+func (s *Service) CurrentModel() string {
+	if mm, ok := s.provider.(ocr.ModelManager); ok {
+		return mm.GetModel()
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.OCR.Model
+}
+
+// HandleListOCRModels handles GET /api/ocr/models.
+func (s *Service) HandleListOCRModels(w http.ResponseWriter, r *http.Request) {
+	ready, detail := s.CheckReady(r.Context())
+	curModel := s.CurrentModel()
+	var installed []ocr.ModelInfo
+	listErr := ""
+	if mm, ok := s.provider.(ocr.ModelManager); ok {
+		list, err := mm.ListModels(r.Context())
+		if err != nil {
+			listErr = err.Error()
+		} else {
+			installed = list
+		}
+	}
+	if installed == nil {
+		installed = []ocr.ModelInfo{}
+	}
+	recommended := []map[string]string{
+		{"name": "qwen2.5vl:7b", "note": "高精度・日本語優待券向け推奨 (RAM 24GB以上 / VRAM 8GB以上)"},
+		{"name": "qwen2.5vl:3b", "note": "軽量・速度と精度のバランス重視 (RAM 12GB以上)"},
+		{"name": "gemma3:4b", "note": "省メモリ環境向け小型マルチモーダルモデル"},
+	}
+	writeMediaJSON(w, http.StatusOK, map[string]any{
+		"current_model":      curModel,
+		"ocr_ready":          ready,
+		"ocr_detail":         detail,
+		"ollama_error":       listErr,
+		"installed_models":   installed,
+		"recommended_models": recommended,
+	})
+}
+
+// HandleUpdateOCRModel handles PUT /api/ocr/model (persists to config.yaml and hot-reloads active OCR provider).
+func (s *Service) HandleUpdateOCRModel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Model string `json:"model"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	if err != nil || json.Unmarshal(raw, &body) != nil {
+		writeMediaError(w, http.StatusBadRequest, "リクエスト形式が不正です。")
+		return
+	}
+	model := strings.TrimSpace(body.Model)
+	if strings.ContainsAny(model, " \t\r\n") || len(model) > 128 {
+		writeMediaError(w, http.StatusBadRequest, "モデル名の形式が不正です。")
+		return
+	}
+
+	// Update config in memory and persist to config.yaml atomically
+	s.mu.Lock()
+	prev := s.cfg.OCR.Model
+	s.cfg.OCR.Model = model
+	cfgCopy := *s.cfg
+	s.mu.Unlock()
+
+	if err := config.Save(s.layout.ConfigFile(), &cfgCopy); err != nil {
+		s.mu.Lock()
+		s.cfg.OCR.Model = prev
+		s.mu.Unlock()
+		writeMediaError(w, http.StatusInternalServerError, fmt.Sprintf("設定ファイルへの保存に失敗しました: %s", err.Error()))
+		return
+	}
+
+	if mm, ok := s.provider.(ocr.ModelManager); ok {
+		mm.SetModel(model)
+	}
+
+	ready, detail := s.CheckReady(r.Context())
+	if s.logger != nil {
+		s.logger.Audit("ocr", "OCR モデルを変更しました", map[string]any{
+			"model":     model,
+			"ocr_ready": ready,
+		})
+	}
+	writeMediaJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"model":      model,
+		"ocr_ready":  ready,
+		"ocr_detail": detail,
+	})
+}
+
 // HandleUpload handles POST /api/uploads (multipart/form-data with field "file" and optional "role").
 func (s *Service) HandleUpload(w http.ResponseWriter, r *http.Request) {
 	maxBytes := s.cfg.Upload.MaxBytes
@@ -467,7 +558,7 @@ func (s *Service) processOCRJob(jobID string) {
 	var raw *ocr.RawExtraction
 	var modelUsed string
 	var ocrErr error
-	if s.provider != nil && s.cfg.OCR.Model != "" {
+	if s.provider != nil && s.CurrentModel() != "" {
 		raw, modelUsed, ocrErr = s.provider.Extract(ctx, imgBytes, catNames)
 	} else {
 		ocrErr = errors.New("OCR モデルが未設定または利用不可です")
