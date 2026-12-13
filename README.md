@@ -38,11 +38,12 @@ GitHub Releases から `otokuman-win-x64.zip` をダウンロードして展開�
 .\scripts\setup.ps1 -ForceUpgrade
 # OCR セットアップも同時に行う場合: .\scripts\setup.ps1 -ForceUpgrade -SetupOcr
 
-# サービスの再起動 / 起動 / 停止 / 稼働状態・バージョン確認
-.\scripts\setup.ps1 -Restart
+# サービスの再起動 / 起動 / 停止 / 稼働状態・バージョン確認（ハイフンなしでも実行可能）
+.\scripts\setup.ps1 -Restart   # または .\scripts\setup.ps1 restart
 .\scripts\setup.ps1 -Start
 .\scripts\setup.ps1 -Stop
-.\scripts\setup.ps1 -Status   # 状態確認のみ（一般権限でも実行可能）
+.\scripts\setup.ps1 -Status    # 状態確認のみ（一般権限でも実行可能）
+.\scripts\setup.ps1 -Version   # setup.ps1 と導入済みバイナリのバージョン確認（一般権限可）
 
 # 変更内容の事前確認
 .\scripts\setup.ps1 -WhatIf

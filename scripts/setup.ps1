@@ -1,20 +1,23 @@
 ﻿<#
 .SYNOPSIS
-    otokuman Windows Native セットアップ・修復・アンインストールスクリプト（冪等・管理者権限必須）
+    otokuman Windows Native セットアップ・更新・サービス管理・アンインストールスクリプト（冪等）
 .DESCRIPTION
-    仕様書第 11.2 章に基づき、INSTALL_DIR と DATA_DIR を分離して導入・修復・アンインストールを行います。
+    仕様書第 11.2 章に基づき、INSTALL_DIR と DATA_DIR を分離して導入・修復・更新・サービス管理・アンインストールを行います。
     - 既定で既存の DB・設定・画像には一切触れません。
-    - -Uninstall は本アプリ専用のサービス・タスク・ファイアウォール規則・実行ファイルのみを解除し、既定でデータを保持します。
+    - -Uninstall (または uninstall) は本アプリ専用のサービス・タスク・ファイアウォール規則・実行ファイルのみを解除し、既定でデータを保持します。
     - -Uninstall -PurgeData は確認プロンプトおよび安全なパス検証の後に DATA_DIR を削除します。
     - Ollama・取得済みモデル・cloudflared・Cloudflare Tunnel 自体は共有利用のため自動削除しません。
 #>
 
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium', PositionalBinding = $false)]
 param(
+    [Alias('-uninstall')]
     [switch]$Uninstall,
+    [Alias('-keep-data', 'keep-data')]
     [switch]$KeepData,
+    [Alias('-purge-data', 'purge-data')]
     [switch]$PurgeData,
-    [Alias('-force-upgrade', 'force-upgrade')]
+    [Alias('-force-upgrade', 'force-upgrade', '-upgrade', 'upgrade')]
     [switch]$ForceUpgrade,
     [Alias('-reset-config', 'reset-config')]
     [switch]$ResetConfig,
@@ -28,6 +31,10 @@ param(
     [switch]$Stop,
     [Alias('-status')]
     [switch]$Status,
+    [Alias('-help', 'h')]
+    [switch]$Help,
+    [Alias('-version')]
+    [switch]$Version,
     [string]$OcrModel = "",
     [string]$TargetVersion = "",
     [string]$InstallDir = "$env:ProgramFiles\otokuman",
@@ -44,23 +51,33 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$ScriptVersion = "v0.0.15"
+$AppName = "otokuman"
+$WebappServiceName = "otokuman"
+$UpdaterServiceName = "otokuman-updater"
+$OllamaTaskName = "otokuman-ollama-autostart"
+$FirewallRuleName = "otokuman-allow-lan-8080"
+$LegacyBlockFirewallRule = "otokuman-block-external-8080"
+
 function Show-SetupUsage {
     Write-Host ""
-    Write-Host "有効なオプション一覧 (setup.ps1):" -ForegroundColor Yellow
+    Write-Host "otokuman setup.ps1 ($ScriptVersion) 有効なオプション一覧:" -ForegroundColor Yellow
     Write-Host "  (オプションなし)        新規導入 / 修復（既存データは保持・完了後にサービス自動再起動）"
-    Write-Host "  -ForceUpgrade           GitHub Releases から最新版を強制取得・検証して更新＋サービス自動再起動"
-    Write-Host "  -Restart                otokuman / otokuman-updater サービスを再起動（手動プロセスも整理）"
-    Write-Host "  -Start                  otokuman / otokuman-updater サービスを起動"
-    Write-Host "  -Stop                   otokuman / otokuman-updater サービスおよび手動プロセスを停止"
-    Write-Host "  -Status                 サービス稼働状態・稼働バージョン・OCR 状態・URL を表示"
+    Write-Host "  -ForceUpgrade           GitHub Releases から最新版を取得・検証して更新＋サービス自動再起動 (別名: upgrade)"
+    Write-Host "  -Restart                otokuman / otokuman-updater サービスを再起動 (別名: restart)"
+    Write-Host "  -Start                  otokuman / otokuman-updater サービスを起動 (別名: start)"
+    Write-Host "  -Stop                   otokuman / otokuman-updater サービスおよび手動プロセスを停止 (別名: stop)"
+    Write-Host "  -Status                 サービス状態・稼働プロセス・稼働バージョン・URL を表示 (別名: status / 一般権限可)"
     Write-Host "  -ResetConfig            config.yaml を最新の config.yaml.example で上書き"
-    Write-Host "  -SetupOcr               PC スペック診断とおすすめ OCR モデルの自動セットアップ"
+    Write-Host "  -SetupOcr               PC スペック診断とおすすめ OCR モデルの自動セットアップ (別名: setup-ocr)"
     Write-Host "  -OcrModel <名前>        使用する Ollama モデル名を手動指定"
-    Write-Host "  -TargetVersion <タグ>   -ForceUpgrade 時の対象バージョンを指定 (例: v0.0.13)"
+    Write-Host "  -TargetVersion <タグ>   -ForceUpgrade 時の対象バージョンを指定 (例: v0.0.15)"
     Write-Host "  -SkipOllama             Ollama 導入・OCR 設定をスキップ"
-    Write-Host "  -Uninstall              アプリ専用サービスと実行ファイルを解除（データは保持）"
+    Write-Host "  -Uninstall              アプリ専用サービスと実行ファイルを解除・データは保持 (別名: uninstall)"
     Write-Host "  -KeepData               -Uninstall 時にデータ保持を明示"
     Write-Host "  -PurgeData              -Uninstall 時に確認後 DATA_DIR も削除"
+    Write-Host "  -Version                setup.ps1 と導入済み otokuman.exe のバージョンを表示 (別名: version / 一般権限可)"
+    Write-Host "  -Help                   このヘルプを表示 (別名: help / 一般権限可)"
     Write-Host "  -WhatIf                 変更せず実行内容のみ事前確認"
     Write-Host ""
 }
@@ -72,73 +89,110 @@ function Fail-InvalidOption {
     exit 2
 }
 
-if ($UnknownArgs -and $UnknownArgs.Count -gt 0) {
-    Fail-InvalidOption ("無効なオプションまたは不明な引数が指定されました: " + ($UnknownArgs -join " "))
+# Normalize recognized subcommand-style positional tokens (e.g. `setup.ps1 uninstall`, `setup.ps1 restart`)
+# while strictly rejecting ANY unknown options, typos, or extra positional arguments.
+function Resolve-SetupArguments {
+    param([string[]]$RemainingArgs)
+
+    $result = [PSCustomObject]@{
+        Uninstall    = [bool]$Uninstall
+        ForceUpgrade = [bool]$ForceUpgrade
+        SetupOcr     = [bool]$SetupOcr
+        Restart      = [bool]$Restart
+        Start        = [bool]$Start
+        Stop         = [bool]$Stop
+        Status       = [bool]$Status
+        Help         = [bool]$Help
+        Version      = [bool]$Version
+        Error        = ""
+    }
+
+    if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
+        if ($RemainingArgs.Count -gt 1) {
+            $result.Error = "無効なオプションまたは余分な引数が指定されました: " + ($RemainingArgs -join " ")
+            return $result
+        }
+        $tok = ($RemainingArgs[0]).Trim().ToLowerInvariant()
+        switch ($tok) {
+            "uninstall"     { $result.Uninstall = $true }
+            "upgrade"       { $result.ForceUpgrade = $true }
+            "force-upgrade" { $result.ForceUpgrade = $true }
+            "restart"       { $result.Restart = $true }
+            "start"         { $result.Start = $true }
+            "stop"          { $result.Stop = $true }
+            "status"        { $result.Status = $true }
+            "setup-ocr"     { $result.SetupOcr = $true }
+            "help"          { $result.Help = $true }
+            "version"       { $result.Version = $true }
+            default {
+                $result.Error = "無効なオプションまたは不明な引数が指定されました: " + ($RemainingArgs -join " ")
+                return $result
+            }
+        }
+    }
+
+    $svcActionCount = @($result.Restart, $result.Start, $result.Stop, $result.Status | Where-Object { $_ }).Count
+    if ($svcActionCount -gt 1) {
+        $result.Error = "-Restart / -Start / -Stop / -Status はいずれか 1 つだけ指定してください。"
+        return $result
+    }
+    if ($KeepData -and $PurgeData) {
+        $result.Error = "-KeepData と -PurgeData は同時に指定できません。"
+        return $result
+    }
+    if ($PurgeData -and (-not $result.Uninstall)) {
+        $result.Error = "-PurgeData は -Uninstall と併用してください。"
+        return $result
+    }
+    if ($KeepData -and (-not $result.Uninstall)) {
+        $result.Error = "-KeepData は -Uninstall と併用してください。"
+        return $result
+    }
+    if ($result.ForceUpgrade -and $result.Uninstall) {
+        $result.Error = "-ForceUpgrade と -Uninstall は同時に指定できません。"
+        return $result
+    }
+    if (($result.Restart -or $result.Start -or $result.Stop -or $result.Status) -and $result.Uninstall) {
+        $result.Error = "サービス操作オプション (-Restart/-Start/-Stop/-Status) と -Uninstall は同時に指定できません。"
+        return $result
+    }
+    if (($result.Stop -or $result.Status) -and $result.ForceUpgrade) {
+        $result.Error = "-Stop / -Status と -ForceUpgrade は同時に指定できません。"
+        return $result
+    }
+    if (($result.Stop -or $result.Status) -and ($result.SetupOcr -or $OcrModel)) {
+        $result.Error = "-Stop / -Status と -SetupOcr / -OcrModel は同時に指定できません。"
+        return $result
+    }
+    if (($result.Stop -or $result.Status) -and $ResetConfig) {
+        $result.Error = "-Stop / -Status と -ResetConfig は同時に指定できません。"
+        return $result
+    }
+    if ($ResetConfig -and $result.Uninstall) {
+        $result.Error = "-ResetConfig と -Uninstall は同時に指定できません。"
+        return $result
+    }
+    if (($result.SetupOcr -or $OcrModel) -and $result.Uninstall) {
+        $result.Error = "-SetupOcr / -OcrModel と -Uninstall は同時に指定できません。"
+        return $result
+    }
+    if ($SkipOllama -and ($result.SetupOcr -or $OcrModel)) {
+        $result.Error = "-SkipOllama と -SetupOcr / -OcrModel は同時に指定できません。"
+        return $result
+    }
+    if ($TargetVersion -and (-not $result.ForceUpgrade)) {
+        $result.Error = "-TargetVersion は -ForceUpgrade と併用してください。"
+        return $result
+    }
+
+    return $result
 }
 
-$AppName = "otokuman"
-$WebappServiceName = "otokuman"
-$UpdaterServiceName = "otokuman-updater"
-$OllamaTaskName = "otokuman-ollama-autostart"
-$FirewallRuleName = "otokuman-allow-lan-8080"
-$LegacyBlockFirewallRule = "otokuman-block-external-8080"
-
-$svcActionCount = @($Restart, $Start, $Stop, $Status | Where-Object { $_ }).Count
-if ($svcActionCount -gt 1) {
-    Fail-InvalidOption "-Restart / -Start / -Stop / -Status はいずれか 1 つだけ指定してください。"
-}
-if ($KeepData -and $PurgeData) {
-    Fail-InvalidOption "-KeepData と -PurgeData は同時に指定できません。"
-}
-if ($PurgeData -and -not $Uninstall) {
-    Fail-InvalidOption "-PurgeData は -Uninstall と併用してください。"
-}
-if ($ForceUpgrade -and $Uninstall) {
-    Fail-InvalidOption "-ForceUpgrade と -Uninstall は同時に指定できません。"
-}
-if (($Restart -or $Start -or $Stop -or $Status) -and $Uninstall) {
-    Fail-InvalidOption "サービス操作オプション (-Restart/-Start/-Stop/-Status) と -Uninstall は同時に指定できません。"
-}
-if (($Stop -or $Status) -and $ForceUpgrade) {
-    Fail-InvalidOption "-Stop / -Status と -ForceUpgrade は同時に指定できません。"
-}
-if (($Stop -or $Status) -and ($SetupOcr -or $OcrModel)) {
-    Fail-InvalidOption "-Stop / -Status と -SetupOcr / -OcrModel は同時に指定できません。"
-}
-if (($Stop -or $Status) -and $ResetConfig) {
-    Fail-InvalidOption "-Stop / -Status と -ResetConfig は同時に指定できません。"
-}
-if ($ResetConfig -and $Uninstall) {
-    Fail-InvalidOption "-ResetConfig と -Uninstall は同時に指定できません。"
-}
-if (($SetupOcr -or $OcrModel) -and $Uninstall) {
-    Fail-InvalidOption "-SetupOcr / -OcrModel と -Uninstall は同時に指定できません。"
-}
-if ($SkipOllama -and ($SetupOcr -or $OcrModel)) {
-    Fail-InvalidOption "-SkipOllama と -SetupOcr / -OcrModel は同時に指定できません。"
-}
-if ($TargetVersion -and -not $ForceUpgrade) {
-    Fail-InvalidOption "-TargetVersion は -ForceUpgrade と併用してください。"
-}
-
-# 1. Administrator privilege & OS version check (-Status is read-only and allowed without elevation)
 function Test-IsAdmin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
-
-if ((-not $Status) -and (-not (Test-IsAdmin))) {
-    throw "このスクリプトは管理者権限で実行してください。（状態確認のみの -Status は一般権限でも実行できます）"
-}
-
-$osVer = [System.Environment]::OSVersion.Version
-if ($osVer.Major -lt 10) {
-    throw "Windows 10 / 11 以上が必要です (検出: $osVer)。"
-}
-
-$LogDir = Join-Path $DataDir "logs"
-$LogFile = Join-Path $LogDir ("setup-" + (Get-Date -Format "yyyyMMdd") + ".log")
 
 function Write-SetupLog {
     param([string]$Level, [string]$Message)
@@ -146,14 +200,27 @@ function Write-SetupLog {
     # Never log secret tokens or webhook URLs
     $safe = $Message -replace 'https?://(hooks\.slack\.com|chat\.googleapis\.com)/\S+', '[REDACTED]'
     $line = "[$ts] [$Level] $safe"
-    Write-Host $line
-    if (-not $WhatIfPreference -and (Test-Path $LogDir)) {
-        Add-Content -Path $LogFile -Value $line -Encoding UTF8
+    if ($Level -eq "ERROR") {
+        Write-Host $line -ForegroundColor Red
+    } elseif ($Level -eq "WARN") {
+        Write-Host $line -ForegroundColor Yellow
+    } else {
+        Write-Host $line
+    }
+    $logDir = Join-Path $DataDir "logs"
+    if (-not $WhatIfPreference -and (Test-Path $logDir)) {
+        $logFile = Join-Path $logDir ("setup-" + (Get-Date -Format "yyyyMMdd") + ".log")
+        try {
+            Add-Content -Path $logFile -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+        } catch {}
     }
 }
 
 function Test-SafePathForPurge {
     param([string]$TargetPath)
+    if ([string]::IsNullOrWhiteSpace($TargetPath)) {
+        return $false
+    }
     $full = [System.IO.Path]::GetFullPath($TargetPath).TrimEnd('\')
     if ([string]::IsNullOrWhiteSpace($full) -or $full.Length -lt 6) {
         return $false
@@ -173,7 +240,7 @@ function Test-SafePathForPurge {
             return $false
         }
     }
-    # Require the final leaf name to contain otokuman unless explicitly confirmed
+    # Require the final leaf name to contain otokuman
     $leaf = Split-Path -Leaf $full
     if ($leaf -notmatch 'otokuman') {
         return $false
@@ -186,8 +253,9 @@ function Get-ConfiguredPort {
     $port = "8080"
     if ($CfgPath -and (Test-Path $CfgPath)) {
         $listenLine = Select-String -Path $CfgPath -Pattern '^\s*listen:\s*"?([^"#\s]+)"?' | Select-Object -First 1
-        if ($listenLine -and $listenLine.Matches[0].Groups[1].Value) {
-            if ($listenLine.Matches[0].Groups[1].Value -match ':(\d+)$') {
+        if ($listenLine -and $listenLine.Matches.Count -gt 0 -and $listenLine.Matches[0].Groups.Count -gt 1) {
+            $addrVal = $listenLine.Matches[0].Groups[1].Value
+            if ($addrVal -match ':(\d+)$') {
                 $port = $Matches[1]
             }
         }
@@ -195,7 +263,135 @@ function Get-ConfiguredPort {
     return $port
 }
 
+function Parse-OtokumanVersionString {
+    param([string]$RawOutput)
+    if ([string]::IsNullOrWhiteSpace($RawOutput)) {
+        return "(取得失敗)"
+    }
+    $trimmed = $RawOutput.Trim()
+    if ($trimmed -match '^otokuman\s+(\S+)') {
+        return $Matches[1]
+    }
+    return $trimmed
+}
+
+function Get-InstalledOtokumanVersion {
+    param([string]$Dir = $InstallDir)
+    $exe = Join-Path $Dir "otokuman.exe"
+    if (-not (Test-Path $exe)) {
+        return "(未導入)"
+    }
+    try {
+        $out = (& $exe version 2>$null | Out-String).Trim()
+        return Parse-OtokumanVersionString -RawOutput $out
+    } catch {}
+    return "(取得失敗)"
+}
+
+function Test-ServiceImagePathMatches {
+    param([string]$ServicePathName, [string]$ExpectedExePath)
+    if ([string]::IsNullOrWhiteSpace($ServicePathName) -or [string]::IsNullOrWhiteSpace($ExpectedExePath)) {
+        return $false
+    }
+    $raw = $ServicePathName.Trim()
+    $actualExe = ""
+    if ($raw.StartsWith('"')) {
+        $endIdx = $raw.IndexOf('"', 1)
+        if ($endIdx -gt 1) {
+            $actualExe = $raw.Substring(1, $endIdx - 1)
+        }
+    } else {
+        # Match up to .exe if unquoted path contains spaces
+        if ($raw -match '^(.+?\.exe)(\s|$)') {
+            $actualExe = $Matches[1]
+        } else {
+            $actualExe = ($raw -split '\s+')[0]
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($actualExe)) {
+        return $false
+    }
+    try {
+        $normActual = [System.IO.Path]::GetFullPath($actualExe).TrimEnd('\')
+        $normExpected = [System.IO.Path]::GetFullPath($ExpectedExePath).TrimEnd('\')
+        return $normActual.Equals($normExpected, [System.StringComparison]::OrdinalIgnoreCase)
+    } catch {
+        return $actualExe.Equals($ExpectedExePath, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+}
+
+function Get-ServiceBinaryPath {
+    param([string]$SvcName)
+    try {
+        $cim = Get-CimInstance -ClassName Win32_Service -Filter "Name='$SvcName'" -ErrorAction Stop
+        if ($cim -and $cim.PathName) {
+            return $cim.PathName
+        }
+    } catch {}
+    try {
+        $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$SvcName"
+        if (Test-Path $regPath) {
+            $props = Get-ItemProperty -Path $regPath -ErrorAction Stop
+            if ($props -and $props.ImagePath) {
+                return "$($props.ImagePath)"
+            }
+        }
+    } catch {}
+    return ""
+}
+
+function Sync-UpdateStateAfterUpgrade {
+    param([string]$StateFilePath, [string]$InstalledTag)
+    if ([string]::IsNullOrWhiteSpace($StateFilePath) -or [string]::IsNullOrWhiteSpace($InstalledTag)) {
+        return
+    }
+    $dir = Split-Path -Parent $StateFilePath
+    if ($dir -and -not (Test-Path $dir)) {
+        return
+    }
+    $nowStr = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ss+09:00")
+    $state = [ordered]@{
+        status         = "committed"
+        maintenance    = $false
+        target_version = $InstalledTag
+        latest_version = $InstalledTag
+        last_check_at  = $nowStr
+        last_result    = "setup.ps1 -ForceUpgrade により $InstalledTag へ更新しました"
+        updated_at     = $nowStr
+    }
+    $json = $state | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText($StateFilePath, $json, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Get-PortListeners {
+    param([int]$Port)
+    $results = @()
+    if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
+        try {
+            $conns = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+            $pids = @($conns | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -and $_ -gt 0 })
+            foreach ($procId in $pids) {
+                $pName = "(不明)"
+                $pPath = "(取得不可)"
+                try {
+                    $p = Get-Process -Id $procId -ErrorAction Stop
+                    $pName = $p.ProcessName
+                    try { if ($p.Path) { $pPath = $p.Path } } catch {}
+                } catch {}
+                $results += [PSCustomObject]@{
+                    PID  = $procId
+                    Name = $pName
+                    Path = $pPath
+                }
+            }
+        } catch {}
+    }
+    return $results
+}
+
 function Stop-OtokumanRuntime {
+    param([string]$CfgPath = (Join-Path $DataDir "config.yaml"))
+
     foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
         if ($svcObj -and ($svcObj.Status -ne 'Stopped')) {
@@ -210,113 +406,141 @@ function Stop-OtokumanRuntime {
         }
     }
 
-    foreach ($procName in @("otokuman", "updater")) {
-        $procs = @(Get-Process -Name $procName -ErrorAction SilentlyContinue)
-        if ($procs.Count -gt 0) {
-            foreach ($p in $procs) {
-                $pPath = "(不明)"
-                try { if ($p.Path) { $pPath = $p.Path } } catch {}
-                if ($PSCmdlet.ShouldProcess("${procName} (PID=$($p.Id))", "残存プロセス終了")) {
-                    Write-SetupLog "INFO" "稼働中のプロセスを終了します: $procName (PID=$($p.Id), Path=$pPath)"
-                    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-                }
+    # Stop any otokuman* / updater* processes (including manually started copies such as otokuman-win-x64.exe)
+    $allProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.ProcessName -match '^(otokuman|updater)([-_].*)?$'
+    })
+    foreach ($p in $allProcs) {
+        $pPath = "(不明)"
+        try { if ($p.Path) { $pPath = $p.Path } } catch {}
+        if ($PSCmdlet.ShouldProcess("$($p.ProcessName) (PID=$($p.Id))", "残存プロセス終了")) {
+            Write-SetupLog "INFO" "稼働中のプロセスを終了します: $($p.ProcessName) (PID=$($p.Id), Path=$pPath)"
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # Also check if any otokuman-related process is still listening on the configured HTTP port
+    $portNum = [int](Get-ConfiguredPort -CfgPath $CfgPath)
+    $listeners = @(Get-PortListeners -Port $portNum)
+    foreach ($l in $listeners) {
+        if ($l.Name -match 'otokuman' -or $l.Path -match 'otokuman') {
+            if ($PSCmdlet.ShouldProcess("$($l.Name) (PID=$($l.PID))", "ポート $portNum 占有プロセスの終了")) {
+                Write-SetupLog "INFO" "ポート $portNum を使用していた $($l.Name) (PID=$($l.PID), Path=$($l.Path)) を終了します..."
+                Stop-Process -Id $l.PID -Force -ErrorAction SilentlyContinue
             }
+        } else {
+            Write-SetupLog "WARN" "ポート $portNum は別プロセスが使用中です: $($l.Name) (PID=$($l.PID), Path=$($l.Path))"
         }
     }
 
     if (-not $WhatIfPreference) {
-        for ($i = 0; $i -lt 10; $i++) {
-            $left = @(Get-Process -Name "otokuman", "updater" -ErrorAction SilentlyContinue)
+        for ($i = 0; $i -lt 15; $i++) {
+            $left = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.ProcessName -match '^(otokuman|updater)([-_].*)?$'
+            })
             if ($left.Count -eq 0) { break }
             Start-Sleep -Milliseconds 300
         }
     }
 }
 
-function Get-InstalledOtokumanVersion {
-    $exe = Join-Path $InstallDir "otokuman.exe"
-    if (-not (Test-Path $exe)) {
-        return "(未導入)"
-    }
-    try {
-        $out = (& $exe version 2>$null | Out-String).Trim()
-        if ($out -match '^otokuman\s+(\S+)') {
-            return $Matches[1]
-        }
-        if ($out) { return $out }
-    } catch {}
-    return "(取得失敗)"
-}
-
-function Show-VersionSummary {
-    param([string]$BeforeVersion = "", [string]$CfgPath = "", [string]$ExpectedVersion = "")
-
-    $exe = Join-Path $InstallDir "otokuman.exe"
-    $binFull = "(未導入)"
-    $binShort = "(未導入)"
-    if (Test-Path $exe) {
-        try {
-            $binFull = (& $exe version 2>$null | Out-String).Trim()
-            if ($binFull -match '^otokuman\s+(\S+)') {
-                $binShort = $Matches[1]
-            } elseif ($binFull) {
-                $binShort = $binFull
+function Ensure-DataDirectoriesAndACLs {
+    $dataSubDirs = @(
+        $DataDir,
+        (Join-Path $DataDir "uploads"),
+        (Join-Path $DataDir "uploads\images"),
+        (Join-Path $DataDir "uploads\tmp"),
+        (Join-Path $DataDir "backups"),
+        (Join-Path $DataDir "logs"),
+        (Join-Path $DataDir "update")
+    )
+    foreach ($d in $dataSubDirs) {
+        if (-not (Test-Path $d)) {
+            if ($PSCmdlet.ShouldProcess($d, "ディレクトリ作成")) {
+                New-Item -ItemType Directory -Path $d -Force | Out-Null
             }
-        } catch {
-            $binFull = "(取得失敗)"
-            $binShort = "(取得失敗)"
         }
     }
-
-    $port = Get-ConfiguredPort -CfgPath $CfgPath
-    $liveVer = "(応答なし)"
-    try {
-        $hz = Invoke-RestMethod -Uri "http://127.0.0.1:$port/healthz" -TimeoutSec 3
-        if ($hz -and $hz.version) {
-            $liveVer = "$($hz.version)"
+    if (-not (Test-Path $InstallDir)) {
+        if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR 作成")) {
+            New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
         }
-    } catch {}
-
-    Write-Host ""
-    Write-Host "============================================================" -ForegroundColor Cyan
-    Write-Host "otokuman バージョン確認:" -ForegroundColor Cyan
-    if ($BeforeVersion) {
-        Write-Host "  更新前バージョン         : $BeforeVersion"
     }
-    Write-Host "  インストール済みバイナリ : $binFull"
-    if ($ExpectedVersion) {
-        if ($liveVer -eq $ExpectedVersion) {
-            Write-Host "  稼働中サービス (/healthz): $liveVer  [更新確認 OK]" -ForegroundColor Green
-        } else {
-            Write-Host "  稼働中サービス (/healthz): $liveVer  [警告: 期待 $ExpectedVersion と不一致]" -ForegroundColor Red
-        }
-    } elseif ($liveVer -ne "(応答なし)" -and $binShort -eq $liveVer) {
-        Write-Host "  稼働中サービス (/healthz): $liveVer  [一致 OK]" -ForegroundColor Green
-    } else {
-        Write-Host "  稼働中サービス (/healthz): $liveVer" -ForegroundColor Yellow
+    if ($PSCmdlet.ShouldProcess($DataDir, "DATA_DIR 最小権限 ACL 設定")) {
+        icacls $DataDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)M" | Out-Null
     }
-    Write-Host "============================================================" -ForegroundColor Cyan
+    if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR 管理者専用書込 ACL 設定")) {
+        icacls $InstallDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" | Out-Null
+    }
 }
 
 function Ensure-ServicesRegistered {
     $webappExe = Join-Path $InstallDir "otokuman.exe"
     $updaterExe = Join-Path $InstallDir "updater.exe"
-    if ((Test-Path $webappExe) -and (-not (Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue))) {
-        if ($PSCmdlet.ShouldProcess($WebappServiceName, "otokuman Windows サービス登録")) {
-            & $webappExe install --user $ServiceAccount
-            sc.exe failure $WebappServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+
+    # Webapp service: register if missing, OR re-register if pointing to a wrong executable path!
+    if (Test-Path $webappExe) {
+        $existingWeb = Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue
+        $needRegisterWeb = (-not $existingWeb)
+        if ($existingWeb) {
+            $curPath = Get-ServiceBinaryPath -SvcName $WebappServiceName
+            if ($curPath -and (-not (Test-ServiceImagePathMatches -ServicePathName $curPath -ExpectedExePath $webappExe))) {
+                Write-SetupLog "WARN" "サービス ($WebappServiceName) の登録先パスが異なります ($curPath -> $webappExe)。再登録して修正します。"
+                if ($PSCmdlet.ShouldProcess($WebappServiceName, "誤った登録先パスのサービスを再登録")) {
+                    if ($existingWeb.Status -ne 'Stopped') {
+                        Stop-Service -Name $WebappServiceName -Force -ErrorAction SilentlyContinue
+                        try { $existingWeb.Refresh(); $existingWeb.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(15)) } catch {}
+                    }
+                    sc.exe delete $WebappServiceName | Out-Null
+                    Start-Sleep -Seconds 2
+                    $needRegisterWeb = $true
+                }
+            }
+        }
+        if ($needRegisterWeb) {
+            if ($PSCmdlet.ShouldProcess($WebappServiceName, "otokuman Windows サービス登録 ($webappExe)")) {
+                & $webappExe install --user $ServiceAccount
+                if ($LASTEXITCODE -ne 0) {
+                    throw "otokuman Windows サービスの登録に失敗しました (exit code: $LASTEXITCODE)。"
+                }
+                sc.exe failure $WebappServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+            }
         }
     }
-    if ((Test-Path $updaterExe) -and (-not (Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue))) {
-        if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "updater Windows サービス登録 (LocalSystem)")) {
-            & $updaterExe install
-            sc.exe failure $UpdaterServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+
+    # Updater service: register if missing, OR re-register if pointing to a wrong executable path!
+    if (Test-Path $updaterExe) {
+        $existingUpd = Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue
+        $needRegisterUpd = (-not $existingUpd)
+        if ($existingUpd) {
+            $curPath = Get-ServiceBinaryPath -SvcName $UpdaterServiceName
+            if ($curPath -and (-not (Test-ServiceImagePathMatches -ServicePathName $curPath -ExpectedExePath $updaterExe))) {
+                Write-SetupLog "WARN" "サービス ($UpdaterServiceName) の登録先パスが異なります ($curPath -> $updaterExe)。再登録して修正します。"
+                if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "誤った登録先パスの updater サービスを再登録")) {
+                    if ($existingUpd.Status -ne 'Stopped') {
+                        Stop-Service -Name $UpdaterServiceName -Force -ErrorAction SilentlyContinue
+                        try { $existingUpd.Refresh(); $existingUpd.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(15)) } catch {}
+                    }
+                    sc.exe delete $UpdaterServiceName | Out-Null
+                    Start-Sleep -Seconds 2
+                    $needRegisterUpd = $true
+                }
+            }
+        }
+        if ($needRegisterUpd) {
+            if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "updater Windows サービス登録 ($updaterExe)")) {
+                & $updaterExe install
+                if ($LASTEXITCODE -ne 0) {
+                    throw "updater Windows サービスの登録に失敗しました (exit code: $LASTEXITCODE)。"
+                }
+                sc.exe failure $UpdaterServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+            }
         }
     }
 }
 
 function Wait-HealthCheck {
-    param([string]$CfgPath, [string]$ExpectedVersion = "", [int]$TimeoutSeconds = 12)
+    param([string]$CfgPath, [string]$ExpectedVersion = "", [int]$TimeoutSeconds = 15)
     $port = Get-ConfiguredPort -CfgPath $CfgPath
     $hz = $null
     for ($i = 0; $i -lt $TimeoutSeconds; $i++) {
@@ -327,14 +551,14 @@ function Wait-HealthCheck {
         Start-Sleep -Seconds 1
     }
 
+    $liveVer = ""
     if ($hz) {
-        $verStr = ""
         $stStr = ""
-        try { $verStr = "$($hz.version)" } catch {}
+        try { $liveVer = "$($hz.version)" } catch {}
         try { $stStr = "$($hz.status)" } catch {}
-        Write-SetupLog "INFO" "ヘルスチェック OK (/healthz status=$stStr, version=$verStr)"
-        if ($ExpectedVersion -and $verStr -and ($verStr -ne $ExpectedVersion)) {
-            Write-SetupLog "WARN" "稼働中バージョン ($verStr) が期待 ($ExpectedVersion) と異なります。別プロセスがポート $port を使用していないか確認してください。"
+        Write-SetupLog "INFO" "ヘルスチェック OK (/healthz status=$stStr, version=$liveVer)"
+        if ($ExpectedVersion -and ($liveVer -ne $ExpectedVersion)) {
+            Write-SetupLog "ERROR" "稼働中バージョン ($liveVer) が期待 ($ExpectedVersion) と一致しません！"
         }
     } else {
         Write-SetupLog "WARN" "http://127.0.0.1:$port/healthz から応答がありません（config.yaml の設定またはイベントログを確認してください）。"
@@ -346,6 +570,66 @@ function Wait-HealthCheck {
             Write-SetupLog "INFO" "レディネス確認: ocr_ready=$($rz.ocr_ready) ($($rz.ocr_detail))"
         }
     } catch {}
+
+    return $liveVer
+}
+
+function Show-VersionSummary {
+    param([string]$BeforeVersion = "", [string]$CfgPath = "", [string]$ExpectedVersion = "")
+
+    $exe = Join-Path $InstallDir "otokuman.exe"
+    $binFull = "(未導入)"
+    $binShort = "(未導入)"
+    if (Test-Path $exe) {
+        try {
+            $binFull = (& $exe version 2>$null | Out-String).Trim()
+            $binShort = Parse-OtokumanVersionString -RawOutput $binFull
+        } catch {
+            $binFull = "(取得失敗)"
+            $binShort = "(取得失敗)"
+        }
+    }
+
+    $svcPath = Get-ServiceBinaryPath -SvcName $WebappServiceName
+    $port = Get-ConfiguredPort -CfgPath $CfgPath
+    $liveVer = "(応答なし)"
+    try {
+        $hz = Invoke-RestMethod -Uri "http://127.0.0.1:$port/healthz" -TimeoutSec 3
+        if ($hz -and $hz.version) {
+            $liveVer = "$($hz.version)"
+        }
+    } catch {}
+
+    Write-Host ""
+    Write-Host "============================================================" -ForegroundColor Cyan
+    Write-Host "otokuman バージョン確認 (setup.ps1 $ScriptVersion):" -ForegroundColor Cyan
+    if ($BeforeVersion) {
+        Write-Host "  更新前バージョン         : $BeforeVersion"
+    }
+    Write-Host "  インストール済みバイナリ : $binFull"
+    if ($svcPath) {
+        Write-Host "  サービス登録先パス       : $svcPath"
+    }
+    $matched = $true
+    if ($ExpectedVersion) {
+        if ($liveVer -eq $ExpectedVersion -and $binShort -eq $ExpectedVersion) {
+            Write-Host "  稼働中サービス (/healthz): $liveVer  [更新確認 OK]" -ForegroundColor Green
+        } else {
+            Write-Host "  稼働中サービス (/healthz): $liveVer  [エラー: 期待 $ExpectedVersion と不一致]" -ForegroundColor Red
+            $matched = $false
+        }
+    } elseif ($liveVer -ne "(応答なし)" -and $binShort -eq $liveVer) {
+        Write-Host "  稼働中サービス (/healthz): $liveVer  [一致 OK]" -ForegroundColor Green
+    } else {
+        Write-Host "  稼働中サービス (/healthz): $liveVer" -ForegroundColor Yellow
+    }
+    Write-Host "============================================================" -ForegroundColor Cyan
+
+    return [PSCustomObject]@{
+        BinaryVersion = $binShort
+        LiveVersion   = $liveVer
+        Matched       = $matched
+    }
 }
 
 function Start-OtokumanServices {
@@ -357,10 +641,10 @@ function Start-OtokumanServices {
         $svcName = if ($procName -eq "otokuman") { $WebappServiceName } else { $UpdaterServiceName }
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
         if (-not $svcObj -or $svcObj.Status -ne 'Running') {
-            $stray = @(Get-Process -Name $procName -ErrorAction SilentlyContinue)
+            $stray = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match "^${procName}([-_].*)?$" })
             foreach ($p in $stray) {
-                if ($PSCmdlet.ShouldProcess("${procName} (PID=$($p.Id))", "手動起動プロセスの終了")) {
-                    Write-SetupLog "INFO" "サービス外で起動していた $procName (PID=$($p.Id)) を終了します..."
+                if ($PSCmdlet.ShouldProcess("$($p.ProcessName) (PID=$($p.Id))", "手動起動プロセスの終了")) {
+                    Write-SetupLog "INFO" "サービス外で起動していた $($p.ProcessName) (PID=$($p.Id)) を終了します..."
                     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
                 }
             }
@@ -390,31 +674,35 @@ function Start-OtokumanServices {
     }
 
     if (-not $WhatIfPreference) {
-        Wait-HealthCheck -CfgPath $CfgPath -ExpectedVersion $ExpectedVersion
+        [void](Wait-HealthCheck -CfgPath $CfgPath -ExpectedVersion $ExpectedVersion)
     }
 }
 
 function Restart-OtokumanServices {
     param([string]$CfgPath, [string]$ExpectedVersion = "")
-    Stop-OtokumanRuntime
+    Stop-OtokumanRuntime -CfgPath $CfgPath
     Start-OtokumanServices -CfgPath $CfgPath -ExpectedVersion $ExpectedVersion
 }
 
 function Show-OtokumanStatus {
     param([string]$CfgPath)
+    $binVer = Get-InstalledOtokumanVersion
     Write-Host ""
-    Write-Host "---------------- otokuman サービス・稼働状況 ----------------"
+    Write-Host "---------------- otokuman サービス・稼働状況 (setup.ps1 $ScriptVersion) ----------------"
+    Write-Host "  導入済みバイナリ     : $binVer ($InstallDir\otokuman.exe)"
     foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
         if ($svcObj) {
             $stType = ""
             try { $stType = " / StartType=$($svcObj.StartType)" } catch {}
-            Write-Host "  サービス $svcName : $($svcObj.Status)$stType"
+            $sPath = Get-ServiceBinaryPath -SvcName $svcName
+            $pathInfo = if ($sPath) { " / Path=$sPath" } else { "" }
+            Write-Host "  サービス $svcName : $($svcObj.Status)$stType$pathInfo"
         } else {
             Write-Host "  サービス $svcName : 未登録"
         }
     }
-    $procs = @(Get-Process -Name "otokuman", "updater" -ErrorAction SilentlyContinue)
+    $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(otokuman|updater)([-_].*)?$' })
     if ($procs.Count -eq 0) {
         Write-Host "  稼働中プロセス       : なし"
     } else {
@@ -426,6 +714,10 @@ function Show-OtokumanStatus {
     }
 
     $port = Get-ConfiguredPort -CfgPath $CfgPath
+    $listeners = @(Get-PortListeners -Port ([int]$port))
+    foreach ($l in $listeners) {
+        Write-Host "  ポート $port 待ち受け : $($l.Name) (PID=$($l.PID)) -> $($l.Path)"
+    }
     try {
         $hz = Invoke-RestMethod -Uri "http://127.0.0.1:$port/healthz" -TimeoutSec 3
         Write-Host "  /healthz 応答        : OK (status=$($hz.status), version=$($hz.version))"
@@ -438,16 +730,16 @@ function Show-OtokumanStatus {
     } catch {
         Write-Host "  /readyz 応答         : 応答なし"
     }
-    Write-Host "-------------------------------------------------------------"
+    Write-Host "--------------------------------------------------------------------------------------"
     Show-AccessURLs $CfgPath
 }
 
 function Show-AccessURLs {
     param([string]$CfgPath)
     $listenAddr = "0.0.0.0:8080"
-    if (Test-Path $CfgPath) {
+    if ($CfgPath -and (Test-Path $CfgPath)) {
         $listenLine = Select-String -Path $CfgPath -Pattern '^\s*listen:\s*"?([^"#\s]+)"?' | Select-Object -First 1
-        if ($listenLine -and $listenLine.Matches[0].Groups[1].Value) {
+        if ($listenLine -and $listenLine.Matches.Count -gt 0 -and $listenLine.Matches[0].Groups.Count -gt 1) {
             $listenAddr = $listenLine.Matches[0].Groups[1].Value
         }
     }
@@ -459,12 +751,12 @@ function Show-AccessURLs {
     Write-Host "otokuman アクセス URL:"
     Write-Host "  この PC から : http://127.0.0.1:$port/"
     if ($listenAddr -match '^(0\.0\.0\.0|\[::\]|):') {
-        $lanIPs = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        $lanIPs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Where-Object {
                 $_.IPAddress -ne '127.0.0.1' -and
                 $_.IPAddress -notlike '169.254.*' -and
                 $_.PrefixOrigin -ne 'WellKnown'
-            } | Select-Object -ExpandProperty IPAddress -Unique
+            } | Select-Object -ExpandProperty IPAddress -Unique)
         foreach ($ip in $lanIPs) {
             Write-Host "  LAN 内から   : http://${ip}:$port/"
         }
@@ -561,8 +853,8 @@ function Get-RecommendedOcrModel {
         }
     } catch {}
 
-    $hasIntelGpu = ($gpuNames | Where-Object { $_ -match 'Intel|Arc|Iris|UHD' } | Measure-Object).Count -gt 0
-    $hasDiscreteGpu = ($gpuNames | Where-Object { $_ -match 'NVIDIA|GeForce|RTX|Radeon RX' } | Measure-Object).Count -gt 0
+    $hasIntelGpu = (@($gpuNames | Where-Object { $_ -match 'Intel|Arc|Iris|UHD' })).Count -gt 0
+    $hasDiscreteGpu = (@($gpuNames | Where-Object { $_ -match 'NVIDIA|GeForce|RTX|Radeon RX' })).Count -gt 0
 
     $model = ""
     $reason = ""
@@ -594,8 +886,8 @@ function Get-RecommendedOcrModel {
 
 function Set-ConfigOcrModel {
     param([string]$CfgPath, [string]$ModelName)
-    if (-not (Test-Path $CfgPath)) { return }
-    $lines = Get-Content -Path $CfgPath -Encoding UTF8
+    if (-not (Test-Path $CfgPath)) { return $false }
+    $lines = @(Get-Content -Path $CfgPath -Encoding UTF8)
     $out = New-Object System.Collections.Generic.List[string]
     $inOcr = $false
     $replaced = $false
@@ -615,6 +907,7 @@ function Set-ConfigOcrModel {
     if ($replaced) {
         [System.IO.File]::WriteAllLines($CfgPath, $out, (New-Object System.Text.UTF8Encoding($false)))
     }
+    return $replaced
 }
 
 function Ensure-OllamaRunning {
@@ -678,7 +971,7 @@ function Invoke-OcrAutoSetup {
     $existingModel = ""
     if (Test-Path $CfgPath) {
         $mLine = Select-String -Path $CfgPath -Pattern '^\s*model:\s*"?([^"#\s]+)"?' | Select-Object -First 1
-        if ($mLine -and $mLine.Matches[0].Groups[1].Value) {
+        if ($mLine -and $mLine.Matches.Count -gt 0 -and $mLine.Matches[0].Groups.Count -gt 1) {
             $existingModel = $mLine.Matches[0].Groups[1].Value
         }
     }
@@ -726,22 +1019,95 @@ function Invoke-OcrAutoSetup {
     }
 
     if (Test-Path $CfgPath) {
-        Set-ConfigOcrModel -CfgPath $CfgPath -ModelName $targetModel
+        [void](Set-ConfigOcrModel -CfgPath $CfgPath -ModelName $targetModel)
         Write-SetupLog "INFO" "config.yaml の ocr.model を '$targetModel' に設定しました。"
     }
 }
 
+function Reset-ConfigFromExample {
+    param([string]$CfgPath, [string]$PreferredExamplePath = "")
+    $candidates = @()
+    if ($PreferredExamplePath) { $candidates += $PreferredExamplePath }
+    if ($PSScriptRoot) {
+        $rootDir = Split-Path -Parent $PSScriptRoot
+        if ($rootDir) { $candidates += (Join-Path $rootDir "config.yaml.example") }
+    }
+    $candidates += (Join-Path $DataDir "config.yaml.example")
+
+    $srcEx = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $srcEx) {
+        Write-SetupLog "WARN" "-ResetConfig が指定されましたが config.yaml.example が見つかりませんでした。"
+        return
+    }
+    if ($PSCmdlet.ShouldProcess($CfgPath, "config.yaml を config.yaml.example で上書き")) {
+        $cfgDir = Split-Path -Parent $CfgPath
+        if ($cfgDir -and -not (Test-Path $cfgDir)) {
+            New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
+        }
+        if (Test-Path $CfgPath) { Remove-Item -Path $CfgPath -Force }
+        Copy-Item -Path $srcEx -Destination $CfgPath -Force
+        Write-SetupLog "INFO" "-ResetConfig により config.yaml を $srcEx で上書きしました。"
+    }
+}
+
+# Allow dot-sourcing for unit tests without executing main workflow
+if ($MyInvocation.InvocationName -eq '.') {
+    return
+}
+
 # ==============================================================================
-# SERVICE CONTROL MODES (-Status / -Stop / -Start / -Restart)
+# MAIN ENTRYPOINT
 # ==============================================================================
+$resolved = Resolve-SetupArguments -RemainingArgs $UnknownArgs
+if ($resolved.Error) {
+    Fail-InvalidOption $resolved.Error
+}
+
+$Uninstall    = $resolved.Uninstall
+$ForceUpgrade = $resolved.ForceUpgrade
+$SetupOcr     = $resolved.SetupOcr
+$Restart      = $resolved.Restart
+$Start        = $resolved.Start
+$Stop         = $resolved.Stop
+$Status       = $resolved.Status
+$Help         = $resolved.Help
+$Version      = $resolved.Version
+
+# Read-only informational commands (no administrator privilege required)
+if ($Help) {
+    Show-SetupUsage
+    exit 0
+}
+
+if ($Version) {
+    $installedVer = Get-InstalledOtokumanVersion
+    Write-Host "setup.ps1 : $ScriptVersion"
+    Write-Host "otokuman  : $installedVer ($InstallDir\otokuman.exe)"
+    exit 0
+}
+
 if ($Status) {
     Show-OtokumanStatus -CfgPath (Join-Path $DataDir "config.yaml")
     exit 0
 }
 
+# 1. Administrator privilege & OS version check for all mutating operations
+if (-not (Test-IsAdmin)) {
+    Write-Host "【エラー】この操作は管理者権限で実行してください。（-Status / -Version / -Help は一般権限でも実行できます）" -ForegroundColor Red
+    exit 1
+}
+
+$osVer = [System.Environment]::OSVersion.Version
+if ($osVer.Major -lt 10) {
+    throw "Windows 10 / 11 以上が必要です (検出: $osVer)。"
+}
+
+# ==============================================================================
+# SERVICE CONTROL MODES (-Stop / -Start / -Restart)
+# ==============================================================================
 if ($Stop) {
     Write-SetupLog "INFO" "otokuman サービスおよび稼働中プロセスを停止します..."
-    Stop-OtokumanRuntime
+    Stop-OtokumanRuntime -CfgPath (Join-Path $DataDir "config.yaml")
     Write-SetupLog "INFO" "停止処理が完了しました。"
     exit 0
 }
@@ -749,19 +1115,7 @@ if ($Stop) {
 if (($Start -or $Restart) -and (-not $ForceUpgrade) -and (-not $SetupOcr) -and (-not $OcrModel)) {
     $cfgPath = Join-Path $DataDir "config.yaml"
     if ($ResetConfig) {
-        $exampleCandidates = @(
-            (Join-Path $DataDir "config.yaml.example")
-        )
-        if ($PSScriptRoot) {
-            $rootDir = Split-Path -Parent $PSScriptRoot
-            if ($rootDir) { $exampleCandidates = @((Join-Path $rootDir "config.yaml.example")) + $exampleCandidates }
-        }
-        $srcEx = $exampleCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-        if ($srcEx -and $PSCmdlet.ShouldProcess($cfgPath, "config.yaml を config.yaml.example で上書き")) {
-            if (Test-Path $cfgPath) { Remove-Item -Path $cfgPath -Force }
-            Copy-Item -Path $srcEx -Destination $cfgPath -Force
-            Write-SetupLog "INFO" "-ResetConfig により config.yaml を $srcEx で上書きしました。"
-        }
+        Reset-ConfigFromExample -CfgPath $cfgPath
     }
 
     if ($Restart) {
@@ -773,7 +1127,9 @@ if (($Start -or $Restart) -and (-not $ForceUpgrade) -and (-not $SetupOcr) -and (
         Start-OtokumanServices -CfgPath $cfgPath
         Write-SetupLog "INFO" "サービス起動が完了しました。"
     }
-    Show-VersionSummary -CfgPath $cfgPath
+    if (-not $WhatIfPreference) {
+        [void](Show-VersionSummary -CfgPath $cfgPath)
+    }
     Show-AccessURLs $cfgPath
     exit 0
 }
@@ -790,12 +1146,16 @@ if ($ForceUpgrade) {
         "https://api.github.com/repos/$repo/releases/latest"
     }
 
-    Write-SetupLog "INFO" "GitHub Releases ($repo) から最新版を取得します..."
+    Write-SetupLog "INFO" "GitHub Releases ($repo) から最新版を取得します (setup.ps1 $ScriptVersion)..."
     $headers = @{ "User-Agent" = "otokuman-setup"; "Accept" = "application/vnd.github+json" }
     $rel = Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Get
-    $tag = $rel.tag_name
-    $zipAsset = $rel.assets | Where-Object { $_.name -eq "otokuman-win-x64.zip" } | Select-Object -First 1
-    $chkAsset = $rel.assets | Where-Object { $_.name -eq "checksums.txt" } | Select-Object -First 1
+    $tag = "$($rel.tag_name)".Trim()
+    if (-not $tag) {
+        throw "GitHub Releases から有効なバージョンタグを取得できませんでした。"
+    }
+    $assets = @($rel.assets)
+    $zipAsset = $assets | Where-Object { $_.name -eq "otokuman-win-x64.zip" } | Select-Object -First 1
+    $chkAsset = $assets | Where-Object { $_.name -eq "checksums.txt" } | Select-Object -First 1
     if (-not $zipAsset -or -not $chkAsset) {
         throw "リリース $tag に otokuman-win-x64.zip または checksums.txt が見つかりません。"
     }
@@ -808,7 +1168,7 @@ if ($ForceUpgrade) {
     $beforeVer = Get-InstalledOtokumanVersion
     Write-SetupLog "INFO" "対象リリース: $tag / 現在の導入バージョン: $beforeVer (既存 DB・設定・画像は保持します)"
     if ($WhatIfPreference) {
-        Write-Host "WhatIf: $tag をダウンロード・SHA-256 検証・selftest 後、$InstallDir のバイナリを強制更新します。"
+        Write-Host "WhatIf: $tag をダウンロード・SHA-256 検証・selftest 後、$InstallDir のバイナリを更新してサービスを再起動します。"
         exit 0
     }
 
@@ -824,7 +1184,7 @@ if ($ForceUpgrade) {
         $ProgressPreference = $prevProg
 
         # Verify SHA-256 checksum
-        $chkLine = Get-Content $chkPath | Where-Object { $_ -match 'otokuman-win-x64\.zip\s*$' } | Select-Object -First 1
+        $chkLine = @(Get-Content $chkPath) | Where-Object { $_ -match 'otokuman-win-x64\.zip\s*$' } | Select-Object -First 1
         if (-not $chkLine) { throw "checksums.txt に otokuman-win-x64.zip のハッシュがありません。" }
         $expectedHash = ($chkLine -split '\s+')[0].ToLowerInvariant()
         $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -847,31 +1207,51 @@ if ($ForceUpgrade) {
         & $newWeb selftest
         if ($LASTEXITCODE -ne 0) { throw "新版の selftest に失敗しました。現行版は変更されていません。" }
 
-        # Stop running services AND any stray manual otokuman/updater processes holding port 8080
-        Stop-OtokumanRuntime
+        Ensure-DataDirectoriesAndACLs
 
-        if (-not (Test-Path $InstallDir)) {
-            New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-        }
+        # Stop running services AND any stray manual otokuman/updater processes holding the port
+        $cfgPath = Join-Path $DataDir "config.yaml"
+        Stop-OtokumanRuntime -CfgPath $cfgPath
+
         Copy-Item -Path $newWeb -Destination (Join-Path $InstallDir "otokuman.exe") -Force
         Copy-Item -Path $newUpd -Destination (Join-Path $InstallDir "updater.exe") -Force
+
+        # Verify installed binary actually matches the target tag
+        $afterBinVer = Get-InstalledOtokumanVersion
+        if ($afterBinVer -ne $tag) {
+            throw "バイナリ配置後のバージョン検証に失敗しました (expected=$tag, actual=$afterBinVer)。"
+        }
+        Write-SetupLog "INFO" "バイナリ置換 OK ($InstallDir\otokuman.exe -> $afterBinVer)"
 
         # Also refresh binaries next to setup.ps1 (e.g. C:\Shared\otokuman) if they exist there
         if ($PSScriptRoot) {
             $rootDir = Split-Path -Parent $PSScriptRoot
-            if ($rootDir -and (Test-Path (Join-Path $rootDir "otokuman.exe"))) {
-                Copy-Item -Path $newWeb -Destination (Join-Path $rootDir "otokuman.exe") -Force -ErrorAction SilentlyContinue
-            }
-            if ($rootDir -and (Test-Path (Join-Path $rootDir "updater.exe"))) {
-                Copy-Item -Path $newUpd -Destination (Join-Path $rootDir "updater.exe") -Force -ErrorAction SilentlyContinue
+            foreach ($binName in @("otokuman.exe", "updater.exe")) {
+                $srcB = Join-Path $extractDir $binName
+                $dstB = if ($rootDir) { Join-Path $rootDir $binName } else { "" }
+                if ($dstB -and (Test-Path $dstB)) {
+                    try {
+                        Copy-Item -Path $srcB -Destination $dstB -Force -ErrorAction Stop
+                        Write-SetupLog "INFO" "展開フォルダの $dstB も $tag に更新しました。"
+                    } catch {
+                        Write-SetupLog "WARN" "展開フォルダの $dstB の更新に失敗しました: $($_.Exception.Message)"
+                    }
+                }
             }
         }
 
-        # Also update setup.ps1 and config.yaml.example next to the current script and in DATA_DIR
+        # Update setup.ps1 (both current script path and INSTALL_DIR\scripts\setup.ps1) and config.yaml.example
         $newSetup = Join-Path $extractDir "scripts\setup.ps1"
-        if ((Test-Path $newSetup) -and $PSCommandPath -and (Test-Path $PSCommandPath)) {
-            Copy-Item -Path $newSetup -Destination $PSCommandPath -Force
+        if (Test-Path $newSetup) {
+            if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
+                Copy-Item -Path $newSetup -Destination $PSCommandPath -Force
+                Write-SetupLog "INFO" "setup.ps1 ($PSCommandPath) も $tag 版へ更新しました。"
+            }
+            $instScriptsDir = Join-Path $InstallDir "scripts"
+            if (-not (Test-Path $instScriptsDir)) { New-Item -ItemType Directory -Path $instScriptsDir -Force | Out-Null }
+            Copy-Item -Path $newSetup -Destination (Join-Path $instScriptsDir "setup.ps1") -Force
         }
+
         $newExample = Join-Path $extractDir "config.yaml.example"
         if (Test-Path $newExample) {
             if ($PSScriptRoot) {
@@ -884,31 +1264,39 @@ if ($ForceUpgrade) {
                 Copy-Item -Path $newExample -Destination (Join-Path $DataDir "config.yaml.example") -Force
             }
             if ($ResetConfig) {
-                $cfgDest = Join-Path $DataDir "config.yaml"
-                if (Test-Path $cfgDest) {
-                    Remove-Item -Path $cfgDest -Force
-                }
-                Copy-Item -Path $newExample -Destination $cfgDest -Force
-                Write-SetupLog "INFO" "-ResetConfig により config.yaml を最新の config.yaml.example で上書きしました。"
+                Reset-ConfigFromExample -CfgPath $cfgPath -PreferredExamplePath $newExample
             }
         }
 
         Set-LanFirewallRule
 
+        $installedWeb = Join-Path $InstallDir "otokuman.exe"
+        if (-not (Test-Path $cfgPath)) {
+            & $installedWeb check | Out-Null
+        }
         if ($SetupOcr -or $OcrModel) {
-            Invoke-OcrAutoSetup -CfgPath (Join-Path $DataDir "config.yaml") -RequestedModel $OcrModel -ForceSelect $true
+            Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect $true
         }
 
-        $installedWeb = Join-Path $InstallDir "otokuman.exe"
+        # Sync update_state.json so Web UI immediately clears any stale maintenance/update flags
+        Sync-UpdateStateAfterUpgrade -StateFilePath (Join-Path $DataDir "update_state.json") -InstalledTag $tag
+
         & $installedWeb version
         & $installedWeb check
 
-        # Always restart services after upgrade and verify the upgraded version responds on /healthz
+        # Ensure services point to INSTALL_DIR and restart them, verifying /healthz returns $tag
         Write-SetupLog "INFO" "アップデート反映のためサービスを再起動します..."
-        Restart-OtokumanServices -CfgPath (Join-Path $DataDir "config.yaml") -ExpectedVersion $tag
+        Restart-OtokumanServices -CfgPath $cfgPath -ExpectedVersion $tag
 
-        Show-VersionSummary -BeforeVersion $beforeVer -CfgPath (Join-Path $DataDir "config.yaml") -ExpectedVersion $tag
-        Show-AccessURLs (Join-Path $DataDir "config.yaml")
+        $summary = Show-VersionSummary -BeforeVersion $beforeVer -CfgPath $cfgPath -ExpectedVersion $tag
+        Show-AccessURLs $cfgPath
+
+        if (-not $summary.Matched) {
+            Write-SetupLog "ERROR" "アップグレード後の稼働バージョン確認に失敗しました (期待=$tag, 稼働中=$($summary.LiveVersion))。上記のサービス登録先パスおよびポート待ち受けプロセスを確認してください。"
+            Show-OtokumanStatus -CfgPath $cfgPath
+            exit 1
+        }
+
         Write-SetupLog "INFO" "強制アップグレード ($beforeVer -> $tag) とサービス再起動が完了しました。"
     } finally {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -917,11 +1305,14 @@ if ($ForceUpgrade) {
 }
 
 # ==============================================================================
-# STANDALONE OCR AUTO-SETUP MODE (-SetupOcr without full install/upgrade)
+# STANDALONE OCR AUTO-SETUP MODE (-SetupOcr / -OcrModel without full install/upgrade)
 # ==============================================================================
-if ($SetupOcr -and (-not $Uninstall)) {
+if (($SetupOcr -or $OcrModel) -and (-not $Uninstall)) {
     Write-SetupLog "INFO" "ハードウェアスペック診断と OCR モデルの自動セットアップを開始します。"
     $cfgPath = Join-Path $DataDir "config.yaml"
+    if ($ResetConfig) {
+        Reset-ConfigFromExample -CfgPath $cfgPath
+    }
     Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect $true
 
     $installedWeb = Join-Path $InstallDir "otokuman.exe"
@@ -931,6 +1322,7 @@ if ($SetupOcr -and (-not $Uninstall)) {
     if (-not $WhatIfPreference) {
         Write-SetupLog "INFO" "OCR 設定反映のためサービスを再起動します..."
         Restart-OtokumanServices -CfgPath $cfgPath
+        [void](Show-VersionSummary -CfgPath $cfgPath)
     }
     Show-AccessURLs $cfgPath
     exit 0
@@ -946,24 +1338,35 @@ if ($Uninstall) {
     $failed = @()
 
     try {
-        # Stop & uninstall updater service
+        # First stop services AND any stray manual otokuman/updater processes cleanly
+        Stop-OtokumanRuntime -CfgPath (Join-Path $DataDir "config.yaml")
+
+        # Uninstall updater service
         $updSvc = Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue
         if ($updSvc) {
-            if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "updater サービス停止・登録解除")) {
-                if ($updSvc.Status -ne 'Stopped') { Stop-Service -Name $UpdaterServiceName -Force -ErrorAction SilentlyContinue }
+            if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "updater サービス登録解除")) {
                 $updExe = Join-Path $InstallDir "updater.exe"
-                if (Test-Path $updExe) { & $updExe uninstall } else { sc.exe delete $UpdaterServiceName | Out-Null }
+                if (Test-Path $updExe) {
+                    & $updExe uninstall
+                    if ($LASTEXITCODE -ne 0) { sc.exe delete $UpdaterServiceName | Out-Null }
+                } else {
+                    sc.exe delete $UpdaterServiceName | Out-Null
+                }
                 $completed += "サービス解除: $UpdaterServiceName"
             }
         }
 
-        # Stop & uninstall webapp service
+        # Uninstall webapp service
         $webSvc = Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue
         if ($webSvc) {
-            if ($PSCmdlet.ShouldProcess($WebappServiceName, "webapp サービス停止・登録解除")) {
-                if ($webSvc.Status -ne 'Stopped') { Stop-Service -Name $WebappServiceName -Force -ErrorAction SilentlyContinue }
+            if ($PSCmdlet.ShouldProcess($WebappServiceName, "webapp サービス登録解除")) {
                 $webExe = Join-Path $InstallDir "otokuman.exe"
-                if (Test-Path $webExe) { & $webExe uninstall } else { sc.exe delete $WebappServiceName | Out-Null }
+                if (Test-Path $webExe) {
+                    & $webExe uninstall
+                    if ($LASTEXITCODE -ne 0) { sc.exe delete $WebappServiceName | Out-Null }
+                } else {
+                    sc.exe delete $WebappServiceName | Out-Null
+                }
                 $completed += "サービス解除: $WebappServiceName"
             }
         }
@@ -1037,18 +1440,9 @@ if ($Uninstall) {
 # ==============================================================================
 # INSTALL / REPAIR MODE (Idempotent; never overwrites DB / config / images)
 # ==============================================================================
+Ensure-DataDirectoriesAndACLs
 
-# Ensure DATA_DIR subdirectories first
-$dataSubDirs = @($DataDir, (Join-Path $DataDir "uploads"), (Join-Path $DataDir "uploads\images"), (Join-Path $DataDir "uploads\tmp"), (Join-Path $DataDir "backups"), (Join-Path $DataDir "logs"), (Join-Path $DataDir "update"))
-foreach ($d in $dataSubDirs) {
-    if (-not (Test-Path $d)) {
-        if ($PSCmdlet.ShouldProcess($d, "ディレクトリ作成")) {
-            New-Item -ItemType Directory -Path $d -Force | Out-Null
-        }
-    }
-}
-
-Write-SetupLog "INFO" "otokuman セットアップを開始します (INSTALL_DIR=$InstallDir, DATA_DIR=$DataDir)"
+Write-SetupLog "INFO" "otokuman セットアップを開始します (setup.ps1=$ScriptVersion, INSTALL_DIR=$InstallDir, DATA_DIR=$DataDir)"
 
 # 2. Check / install Ollama (checks PATH + standard install paths; skips if already installed)
 $ollamaExe = Find-OllamaExe
@@ -1093,11 +1487,11 @@ if ($SkipOllama) {
 
 # 3. Set machine environment variables (spec 11.3)
 $envVars = @{
-    "OLLAMA_HOST"         = "127.0.0.1:11434"
-    "OLLAMA_VULKAN"       = "1"
-    "OLLAMA_KEEP_ALIVE"   = "5m"
-    "OLLAMA_NUM_PARALLEL" = "1"
-    "OLLAMA_MODELS"       = $OllamaModelsDir
+    "OLLAMA_HOST"          = "127.0.0.1:11434"
+    "OLLAMA_VULKAN"        = "1"
+    "OLLAMA_KEEP_ALIVE"    = "5m"
+    "OLLAMA_NUM_PARALLEL"  = "1"
+    "OLLAMA_MODELS"        = $OllamaModelsDir
     "OTOKUMAN_INSTALL_DIR" = $InstallDir
     "OTOKUMAN_DATA_DIR"    = $DataDir
 }
@@ -1119,7 +1513,7 @@ if (-not $SkipOllama -and $PSCmdlet.ShouldProcess($OllamaTaskName, "Ollama 常�
     }
 }
 
-# 5. Create INSTALL_DIR and copy binaries (auto-detect unzipped release folder if BinarySourceDir is omitted)
+# 5. Copy binaries (auto-detect unzipped release folder if BinarySourceDir is omitted)
 if (-not $BinarySourceDir) {
     $parentDir = Split-Path -Parent $PSScriptRoot
     if ($parentDir -and (Test-Path (Join-Path $parentDir "otokuman.exe"))) {
@@ -1128,15 +1522,12 @@ if (-not $BinarySourceDir) {
         $BinarySourceDir = $PSScriptRoot
     }
 }
-if (-not (Test-Path $InstallDir)) {
-    if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR 作成")) {
-        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    }
-}
+
+$cfgPath = Join-Path $DataDir "config.yaml"
 $beforeVer = Get-InstalledOtokumanVersion
 if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
     # Stop running services and any stray manual processes before replacing executables on Windows
-    Stop-OtokumanRuntime
+    Stop-OtokumanRuntime -CfgPath $cfgPath
 
     foreach ($bin in @("otokuman.exe", "updater.exe")) {
         $src = Join-Path $BinarySourceDir $bin
@@ -1147,48 +1538,34 @@ if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
             }
         }
     }
-}
 
-# 6. Configure least-privilege NTFS ACLs:
-#    - INSTALL_DIR: Administrators & SYSTEM full, ServiceAccount read/execute only
-#    - DATA_DIR: Administrators & SYSTEM full, ServiceAccount modify ONLY (no Everyone access)
-if ($PSCmdlet.ShouldProcess($DataDir, "DATA_DIR 最小権限 ACL 設定")) {
-    icacls $DataDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)M" | Out-Null
-}
-if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR 管理者専用書込 ACL 設定")) {
-    icacls $InstallDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" | Out-Null
+    # Copy config.yaml.example (and apply -ResetConfig BEFORE OCR model setup & check!)
+    $srcExample = Join-Path $BinarySourceDir "config.yaml.example"
+    if (Test-Path $srcExample) {
+        if ($PSCmdlet.ShouldProcess((Join-Path $DataDir "config.yaml.example"), "config.yaml.example 配置")) {
+            Copy-Item -Path $srcExample -Destination (Join-Path $DataDir "config.yaml.example") -Force
+        }
+        if ($ResetConfig) {
+            Reset-ConfigFromExample -CfgPath $cfgPath -PreferredExamplePath $srcExample
+        }
+    }
+} elseif ($ResetConfig) {
+    Reset-ConfigFromExample -CfgPath $cfgPath
 }
 
 # Allow inbound port 8080 from LocalSubnet (same LAN) only; remove any legacy block rule
 Set-LanFirewallRule
 
-# 7. Register webapp & updater Windows Services
-$webappExe = Join-Path $InstallDir "otokuman.exe"
-$updaterExe = Join-Path $InstallDir "updater.exe"
+# 6. Register (or repair path of) webapp & updater Windows Services
+Ensure-ServicesRegistered
 
+$webappExe = Join-Path $InstallDir "otokuman.exe"
 if (Test-Path $webappExe) {
-    if (-not (Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue)) {
-        if ($PSCmdlet.ShouldProcess($WebappServiceName, "otokuman Windows サービス登録")) {
-            & $webappExe install --user $ServiceAccount
-            sc.exe failure $WebappServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
-        }
-    }
-    # Ensure config.yaml exists before auto-selecting OCR model
-    $cfgPath = Join-Path $DataDir "config.yaml"
     if (-not (Test-Path $cfgPath) -and -not $WhatIfPreference) {
         & $webappExe check | Out-Null
     }
     # Auto-detect hardware specs, pick recommended VLM model, pull via Ollama, and write ocr.model to config.yaml
     Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect ($OcrModel -ne "")
-}
-
-if (Test-Path $updaterExe) {
-    if (-not (Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue)) {
-        if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "updater Windows サービス登録 (LocalSystem)")) {
-            & $updaterExe install
-            sc.exe failure $UpdaterServiceName reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
-        }
-    }
 }
 
 # Guide cloudflared service setup (interactive token input; NEVER logged)
@@ -1198,30 +1575,21 @@ if (Get-Command cloudflared -ErrorAction SilentlyContinue) {
     Write-SetupLog "INFO" "cloudflared は未導入です。外部公開時は Cloudflare Tunnel + Access を構成してください。"
 }
 
-# 8. Run otokuman.exe check, start services, and display access URLs
+# 7. Run otokuman.exe check, restart services, verify version, and display access URLs
 if ((Test-Path $webappExe) -and -not $WhatIfPreference) {
     Write-SetupLog "INFO" "otokuman.exe check を実行します..."
     & $webappExe check
 
-    if ($BinarySourceDir) {
-        $srcExample = Join-Path $BinarySourceDir "config.yaml.example"
-        if (Test-Path $srcExample) {
-            Copy-Item -Path $srcExample -Destination (Join-Path $DataDir "config.yaml.example") -Force
-            if ($ResetConfig -and $PSCmdlet.ShouldProcess((Join-Path $DataDir "config.yaml"), "config.yaml を config.yaml.example で上書き")) {
-                $cfgDest = Join-Path $DataDir "config.yaml"
-                if (Test-Path $cfgDest) { Remove-Item -Path $cfgDest -Force }
-                Copy-Item -Path $srcExample -Destination $cfgDest -Force
-                Write-SetupLog "INFO" "-ResetConfig により config.yaml を config.yaml.example で上書きしました。"
-            }
-        }
+    $installedVer = Get-InstalledOtokumanVersion
+    if ($installedVer -match '^v\d+\.') {
+        Sync-UpdateStateAfterUpgrade -StateFilePath (Join-Path $DataDir "update_state.json") -InstalledTag $installedVer
     }
 
-    # Restart services automatically so the updated binary & config are immediately live
     Write-SetupLog "INFO" "セットアップ反映のためサービスを再起動します..."
-    Restart-OtokumanServices -CfgPath (Join-Path $DataDir "config.yaml")
+    Restart-OtokumanServices -CfgPath $cfgPath -ExpectedVersion $(if ($installedVer -match '^v\d+\.') { $installedVer } else { "" })
 
-    Show-VersionSummary -BeforeVersion $beforeVer -CfgPath (Join-Path $DataDir "config.yaml")
-    Show-AccessURLs (Join-Path $DataDir "config.yaml")
+    [void](Show-VersionSummary -BeforeVersion $beforeVer -CfgPath $cfgPath -ExpectedVersion $(if ($installedVer -match '^v\d+\.') { $installedVer } else { "" }))
+    Show-AccessURLs $cfgPath
 }
 
 Write-SetupLog "INFO" "otokuman セットアップが完了しました。"

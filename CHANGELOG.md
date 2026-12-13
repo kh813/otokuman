@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.0.15 (2026-12-13)
+
+- `scripts/setup.ps1` のバグを徹底修正・リファクタリング:
+  - ハイフンなしサブコマンド（`setup.ps1 uninstall` / `restart` / `start` / `stop` / `status` / `upgrade` / `setup-ocr` / `version` / `help`）を正しく認識し、それ以外の不明な引数・スペルミス・矛盾オプションを赤字エラー＋終了コード 2 で確実に拒否
+  - Windows サービス (`otokuman` / `otokuman-updater`) の登録先実行パス (`ImagePath`) が `INSTALL_DIR` と異なる場合（例: 展開先フォルダの古い `otokuman.exe` を指している場合）を自動検出して再登録・修復
+  - ポート待ち受け中の全 `otokuman*` / `updater*` プロセスを `Get-NetTCPConnection` + プロセス検査で確実に停止・診断し、`-ForceUpgrade` 後に `/healthz` の実バージョンが期待タグと一致しない場合は診断情報を表示してエラー終了
+  - `-ForceUpgrade` / セットアップ後に `DATA_DIR/update_state.json` を最新バージョンへ同期（古いメンテナンス状態や更新通知残りを解消）
+  - `-Uninstall` の冒頭で稼働サービス・手動プロセスを完全に停止してから解除・ファイル削除を実行（アクセス URL 等を誤表示しない）
+  - 通常セットアップ時の `-ResetConfig` が `Invoke-OcrAutoSetup` の後に `config.yaml` を上書きして `ocr.model` を消していた順序バグ、および `-OcrModel` 単独指定時にフルセットアップへ落ちていたバグを修正
+  - `-Version` / `-Help`（一般権限可）を追加し、スクリプト自身のバージョンも表示
+- Windows PowerShell 5.1 で実行される包括的テストスイート (`scripts/setup.Tests.ps1`) を新規追加し、`scripts/verify.ps1`（Windows CI）に組み込み
+
 ## v0.0.14 (2026-12-13)
 
 - `scripts/setup.ps1` のアップデート (`-ForceUpgrade`)・セットアップ・サービス起動/再起動完了時に、**更新前バージョン / インストール済みバイナリバージョン / 稼働中サービス (`/healthz`) の実際のバージョン**を枠付きサマリーで分かりやすく表示し、期待バージョンとの一致判定 (`[更新確認 OK]` / 不一致警告) を行うよう改善

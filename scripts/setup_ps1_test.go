@@ -32,6 +32,12 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		"Show-OtokumanStatus",
 		"Get-InstalledOtokumanVersion",
 		"Show-VersionSummary",
+		"Resolve-SetupArguments",
+		"Test-ServiceImagePathMatches",
+		"Get-ServiceBinaryPath",
+		"Get-PortListeners",
+		"Sync-UpdateStateAfterUpgrade",
+		"Ensure-DataDirectoriesAndACLs",
 		"Get-RecommendedOcrModel",
 		"qwen2.5vl:7b",
 		"qwen2.5vl:3b",
@@ -67,6 +73,17 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 	for _, bad := range forbiddenPatterns {
 		if strings.Contains(strings.ToLower(content), strings.ToLower(bad)) {
 			t.Errorf("scripts/setup.ps1 must NOT uninstall shared dependency (%q)", bad)
+		}
+	}
+
+	// Ensure PowerShell scripts carry UTF-8 BOM so Windows PowerShell 5.1 never garbles Japanese strings
+	for _, psFile := range []string{"setup.ps1", "setup.Tests.ps1", "verify.ps1"} {
+		b, err := os.ReadFile(psFile)
+		if err != nil {
+			t.Fatalf("failed to read %s: %v", psFile, err)
+		}
+		if len(b) < 3 || b[0] != 0xEF || b[1] != 0xBB || b[2] != 0xBF {
+			t.Errorf("%s must start with UTF-8 BOM for Windows PowerShell 5.1 compatibility", psFile)
 		}
 	}
 }

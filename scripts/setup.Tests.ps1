@@ -1,0 +1,270 @@
+﻿<#
+.SYNOPSIS
+    scripts/setup.ps1 の包括的自動テストスイート (Windows PowerShell 5.1 実行検証)
+.DESCRIPTION
+    構文検証・UTF-8 BOM 検証・無効オプション/矛盾組み合わせ拒否・サブコマンド解決・
+    純粋関数ユニットテスト・実バイナリを使った -Status / -Version / -Help / -Uninstall -WhatIf の
+    エンドツーエンド動作をすべて検証します。
+#>
+param(
+    [string]$SetupScriptPath = (Join-Path $PSScriptRoot "setup.ps1"),
+    [string]$BuiltWebappExe = ""
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$script:Passed = 0
+$script:Failed = 0
+$script:Failures = New-Object System.Collections.Generic.List[string]
+
+function Assert-True {
+    param([bool]$Condition, [string]$Message)
+    if ($Condition) {
+        $script:Passed++
+        Write-Host "  [PASS] $Message" -ForegroundColor Green
+    } else {
+        $script:Failed++
+        $script:Failures.Add($Message)
+        Write-Host "  [FAIL] $Message" -ForegroundColor Red
+    }
+}
+
+function Assert-Equal {
+    param($Expected, $Actual, [string]$Message)
+    $ok = ($Expected -eq $Actual)
+    if ($ok) {
+        $script:Passed++
+        Write-Host "  [PASS] $Message" -ForegroundColor Green
+    } else {
+        $script:Failed++
+        $detail = "$Message (expected='$Expected', actual='$Actual')"
+        $script:Failures.Add($detail)
+        Write-Host "  [FAIL] $detail" -ForegroundColor Red
+    }
+}
+
+function Invoke-SetupCLI {
+    param([string[]]$ArgList)
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        $PSNativeCommandUseErrorActionPreference = $false
+    }
+    $psExe = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { "powershell.exe" } else { "pwsh" }
+    $rawOut = & $psExe -NoProfile -ExecutionPolicy Bypass -File $SetupScriptPath @ArgList 2>&1
+    $exitCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEAP
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        $PSNativeCommandUseErrorActionPreference = $true
+    }
+    $text = (@($rawOut) | ForEach-Object { "$_" }) -join "`n"
+    return [PSCustomObject]@{
+        ExitCode = $exitCode
+        Output   = $text
+    }
+}
+
+Write-Host "============================================================"
+Write-Host "setup.ps1 自動テストスイートを開始します"
+Write-Host "対象: $SetupScriptPath"
+Write-Host "============================================================"
+
+# ------------------------------------------------------------------
+# 1. PowerShell 5.1 構文解析 & UTF-8 BOM チェック
+# ------------------------------------------------------------------
+Write-Host "`n[1] 構文解析・エンコーディング検査"
+$parseErrors = $null
+[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $SetupScriptPath), [ref]$null, [ref]$parseErrors)
+Assert-True ($null -eq $parseErrors -or $parseErrors.Count -eq 0) "PowerShell パーサーで構文エラーがないこと"
+
+$bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $SetupScriptPath))
+$hasUtf8Bom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+Assert-True $hasUtf8Bom "setup.ps1 が UTF-8 BOM 付きであること（PS 5.1 日本語文字化け防止）"
+
+# ------------------------------------------------------------------
+# 2. 無効オプション・不明引数・スペルミス・矛盾オプションの厳格拒否テスト
+# ------------------------------------------------------------------
+Write-Host "`n[2] 無効オプション・不明引数・矛盾組み合わせの拒否テスト (exit code != 0)"
+$invalidCases = @(
+    @{ Name = "不明なスイッチ (-InvalidOption)"; Args = @("-InvalidOption") },
+    @{ Name = "不明な GNU 風オプション (--invalid-opt)"; Args = @("--invalid-opt") },
+    @{ Name = "スペルミス (-forceupgrde)"; Args = @("-forceupgrde") },
+    @{ Name = "不明な位置引数 (strayarg)"; Args = @("strayarg") },
+    @{ Name = "サブコマンドのスペルミス (uninstll)"; Args = @("uninstll") },
+    @{ Name = "余分な複数位置引数 (uninstall extra)"; Args = @("uninstall", "extra") },
+    @{ Name = "矛盾: -Start -Stop"; Args = @("-Start", "-Stop") },
+    @{ Name = "矛盾: -Restart -Status"; Args = @("-Restart", "-Status") },
+    @{ Name = "矛盾: -Restart -Uninstall"; Args = @("-Restart", "-Uninstall") },
+    @{ Name = "矛盾: -ForceUpgrade -Uninstall"; Args = @("-ForceUpgrade", "-Uninstall") },
+    @{ Name = "矛盾: -KeepData -PurgeData"; Args = @("-KeepData", "-PurgeData") },
+    @{ Name = "矛盾: -PurgeData 単独"; Args = @("-PurgeData") },
+    @{ Name = "矛盾: -KeepData 単独"; Args = @("-KeepData") },
+    @{ Name = "矛盾: -TargetVersion 単独"; Args = @("-TargetVersion", "v0.0.15") },
+    @{ Name = "矛盾: -SkipOllama -SetupOcr"; Args = @("-SkipOllama", "-SetupOcr") },
+    @{ Name = "矛盾: -Stop -ForceUpgrade"; Args = @("-Stop", "-ForceUpgrade") },
+    @{ Name = "矛盾: -Status -ResetConfig"; Args = @("-Status", "-ResetConfig") },
+    @{ Name = "矛盾: ハイフンなし uninstall + -ForceUpgrade"; Args = @("uninstall", "-ForceUpgrade") }
+)
+
+foreach ($tc in $invalidCases) {
+    $res = Invoke-SetupCLI -ArgList $tc.Args
+    Assert-True ($res.ExitCode -ne 0) "$($tc.Name) を拒否すること (exit=$($res.ExitCode))"
+    Assert-True ($res.Output -notmatch "otokuman アクセス URL") "$($tc.Name) で通常セットアップへ誤遷移しないこと"
+}
+
+# ------------------------------------------------------------------
+# 3. 読み取り専用コマンド (-Help / help / -Version / version / -Status / status)
+# ------------------------------------------------------------------
+Write-Host "`n[3] 読み取り専用コマンド (-Help / -Version / -Status) の実行テスト"
+$tmpRoot = Join-Path $env:TEMP ("otokuman-setup-test-" + [Guid]::NewGuid().ToString("N"))
+$tmpInstall = Join-Path $tmpRoot "install-otokuman"
+$tmpData = Join-Path $tmpRoot "data-otokuman"
+New-Item -ItemType Directory -Path $tmpInstall -Force | Out-Null
+New-Item -ItemType Directory -Path $tmpData -Force | Out-Null
+
+try {
+    foreach ($helpArg in @("-Help", "help")) {
+        $res = Invoke-SetupCLI -ArgList @($helpArg)
+        Assert-Equal 0 $res.ExitCode "setup.ps1 $helpArg が exit 0 で終了すること"
+        Assert-True ($res.Output -match "有効なオプション一覧") "setup.ps1 $helpArg がヘルプを表示すること"
+    }
+
+    if ($BuiltWebappExe -and (Test-Path $BuiltWebappExe)) {
+        Copy-Item -Path $BuiltWebappExe -Destination (Join-Path $tmpInstall "otokuman.exe") -Force
+    }
+
+    foreach ($verArg in @("-Version", "version")) {
+        $res = Invoke-SetupCLI -ArgList @($verArg, "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
+        Assert-Equal 0 $res.ExitCode "setup.ps1 $verArg が exit 0 で終了すること"
+        Assert-True ($res.Output -match "setup\.ps1\s*:\s*v\d+\.\d+\.\d+") "setup.ps1 $verArg がスクリプトバージョンを表示すること"
+        if ($BuiltWebappExe -and (Test-Path $BuiltWebappExe)) {
+            Assert-True ($res.Output -match "otokuman\s*:\s*v") "setup.ps1 $verArg が導入済み otokuman.exe のバージョンを表示すること"
+        }
+    }
+
+    foreach ($stArg in @("-Status", "status")) {
+        $res = Invoke-SetupCLI -ArgList @($stArg, "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
+        Assert-Equal 0 $res.ExitCode "setup.ps1 $stArg が exit 0 で終了すること"
+        Assert-True ($res.Output -match "サービス・稼働状況") "setup.ps1 $stArg がステータスヘッダを表示すること"
+    }
+
+    # ------------------------------------------------------------------
+    # 4. -Uninstall / uninstall / -Stop (-WhatIf) 経路テスト
+    # ------------------------------------------------------------------
+    Write-Host "`n[4] アンインストール (-Uninstall / uninstall -WhatIf) および -Stop -WhatIf 経路テスト"
+    $isAdminNow = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    foreach ($unArg in @("-Uninstall", "uninstall")) {
+        $res = Invoke-SetupCLI -ArgList @($unArg, "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
+        if ($isAdminNow) {
+            Assert-Equal 0 $res.ExitCode "setup.ps1 $unArg -WhatIf が exit 0 で終了すること"
+            Assert-True ($res.Output -match "アンインストール") "setup.ps1 $unArg -WhatIf がアンインストール処理に入ること"
+            Assert-True ($res.Output -notmatch "otokuman アクセス URL") "setup.ps1 $unArg -WhatIf でアクセス URL が表示されないこと"
+            Assert-True ($res.Output -match "既定により保持されました") "setup.ps1 $unArg -WhatIf で既定データ保持メッセージが出ること"
+        } else {
+            Assert-True ($res.ExitCode -ne 0) "非管理者では setup.ps1 $unArg が管理者権限エラーで停止すること"
+            Assert-True ($res.Output -notmatch "otokuman アクセス URL") "非管理者でもアクセス URL は表示されないこと"
+        }
+        Assert-True (Test-Path $tmpInstall) "-WhatIf では一時 INSTALL_DIR が削除されないこと"
+        Assert-True (Test-Path $tmpData) "-WhatIf では一時 DATA_DIR が削除されないこと"
+    }
+
+    if ($isAdminNow) {
+        foreach ($stopArg in @("-Stop", "stop")) {
+            $res = Invoke-SetupCLI -ArgList @($stopArg, "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
+            Assert-Equal 0 $res.ExitCode "setup.ps1 $stopArg -WhatIf が exit 0 で終了すること"
+            Assert-True ($res.Output -notmatch "otokuman アクセス URL") "setup.ps1 $stopArg -WhatIf でアクセス URL が表示されないこと"
+        }
+    }
+
+    # ------------------------------------------------------------------
+    # 5. ドットソースによる純粋関数ユニットテスト
+    # ------------------------------------------------------------------
+    Write-Host "`n[5] 純粋関数ユニットテスト (dot-source)"
+    . $SetupScriptPath
+
+    # Resolve-SetupArguments (subcommand normalization & typo rejection)
+    $rUn = Resolve-SetupArguments -RemainingArgs @("uninstall")
+    Assert-Equal "" $rUn.Error "Resolve-SetupArguments: 'uninstall' にエラーがないこと"
+    Assert-True $rUn.Uninstall "Resolve-SetupArguments: 'uninstall' -> Uninstall=$true"
+
+    $rUp = Resolve-SetupArguments -RemainingArgs @("upgrade")
+    Assert-Equal "" $rUp.Error "Resolve-SetupArguments: 'upgrade' にエラーがないこと"
+    Assert-True $rUp.ForceUpgrade "Resolve-SetupArguments: 'upgrade' -> ForceUpgrade=$true"
+
+    $rRe = Resolve-SetupArguments -RemainingArgs @("restart")
+    Assert-Equal "" $rRe.Error "Resolve-SetupArguments: 'restart' にエラーがないこと"
+    Assert-True $rRe.Restart "Resolve-SetupArguments: 'restart' -> Restart=$true"
+
+    $rOcr = Resolve-SetupArguments -RemainingArgs @("setup-ocr")
+    Assert-Equal "" $rOcr.Error "Resolve-SetupArguments: 'setup-ocr' にエラーがないこと"
+    Assert-True $rOcr.SetupOcr "Resolve-SetupArguments: 'setup-ocr' -> SetupOcr=$true"
+
+    $rBad = Resolve-SetupArguments -RemainingArgs @("uninstll")
+    Assert-True ($rBad.Error -ne "") "Resolve-SetupArguments: スペルミス 'uninstll' をエラー拒否すること"
+
+    # Test-SafePathForPurge
+    Assert-True (-not (Test-SafePathForPurge "C:\")) "Test-SafePathForPurge: C:\ を拒否"
+    Assert-True (-not (Test-SafePathForPurge $env:SystemRoot)) "Test-SafePathForPurge: Windows フォルダを拒否"
+    Assert-True (-not (Test-SafePathForPurge $env:ProgramFiles)) "Test-SafePathForPurge: Program Files を拒否"
+    Assert-True (-not (Test-SafePathForPurge $env:ProgramData)) "Test-SafePathForPurge: ProgramData を拒否"
+    Assert-True (-not (Test-SafePathForPurge "C:\Users")) "Test-SafePathForPurge: C:\Users を拒否"
+    Assert-True (-not (Test-SafePathForPurge "C:\Temp\some-other-app")) "Test-SafePathForPurge: otokuman を含まないパスを拒否"
+    Assert-True (Test-SafePathForPurge "C:\ProgramData\otokuman") "Test-SafePathForPurge: C:\ProgramData\otokuman を許可"
+    Assert-True (Test-SafePathForPurge "C:\Program Files\otokuman") "Test-SafePathForPurge: C:\Program Files\otokuman を許可"
+    Assert-True (Test-SafePathForPurge $tmpData) "Test-SafePathForPurge: 一時 data-otokuman パスを許可"
+
+    # Get-ConfiguredPort
+    $cfgTest = Join-Path $tmpData "config.yaml"
+    Assert-Equal "8080" (Get-ConfiguredPort -CfgPath $cfgTest) "Get-ConfiguredPort: 設定ファイル未存在時は既定 8080"
+    Set-Content -Path $cfgTest -Encoding UTF8 -Value @"
+server:
+  listen: "0.0.0.0:9191"
+ocr:
+  model: ""
+"@
+    Assert-Equal "9191" (Get-ConfiguredPort -CfgPath $cfgTest) "Get-ConfiguredPort: listen 0.0.0.0:9191 から 9191 を抽出"
+
+    # Set-ConfigOcrModel
+    $replaced = Set-ConfigOcrModel -CfgPath $cfgTest -ModelName "qwen2.5vl:3b"
+    Assert-True $replaced "Set-ConfigOcrModel: ocr.model 置換に成功すること"
+    $cfgAfter = Get-Content -Path $cfgTest -Raw -Encoding UTF8
+    Assert-True ($cfgAfter -match 'model:\s*"qwen2\.5vl:3b"') "Set-ConfigOcrModel: ocr.model が qwen2.5vl:3b に書き換わること"
+    Assert-True ($cfgAfter -match 'listen:\s*"0\.0\.0\.0:9191"') "Set-ConfigOcrModel: 他セクションの設定が保持されること"
+
+    # Parse-OtokumanVersionString
+    Assert-Equal "v0.0.15" (Parse-OtokumanVersionString "otokuman v0.0.15 (commit: abc1234, built: 2026-12-13T00:00:00Z)") "Parse-OtokumanVersionString: 標準出力からバージョン抽出"
+    Assert-Equal "(取得失敗)" (Parse-OtokumanVersionString "") "Parse-OtokumanVersionString: 空文字列を安全に扱う"
+
+    # Test-ServiceImagePathMatches
+    Assert-True (Test-ServiceImagePathMatches '"C:\Program Files\otokuman\otokuman.exe" serve' 'C:\Program Files\otokuman\otokuman.exe') "Test-ServiceImagePathMatches: 引用符付き正規パス一致"
+    Assert-True (Test-ServiceImagePathMatches 'C:\Program Files\otokuman\otokuman.exe serve' 'C:\Program Files\otokuman\otokuman.exe') "Test-ServiceImagePathMatches: 引用符なし空白ありパス一致"
+    Assert-True (-not (Test-ServiceImagePathMatches '"C:\Shared\otokuman\otokuman.exe" serve' 'C:\Program Files\otokuman\otokuman.exe')) "Test-ServiceImagePathMatches: 別フォルダ登録 (C:\Shared) の不一致を検出"
+    Assert-True (-not (Test-ServiceImagePathMatches '' 'C:\Program Files\otokuman\otokuman.exe')) "Test-ServiceImagePathMatches: 空パスを不一致として検出"
+
+    # Sync-UpdateStateAfterUpgrade
+    $statePath = Join-Path $tmpData "update_state.json"
+    Set-Content -Path $statePath -Encoding UTF8 -Value '{"status":"verifying","maintenance":true,"latest_version":"v0.0.14"}'
+    Sync-UpdateStateAfterUpgrade -StateFilePath $statePath -InstalledTag "v0.0.15"
+    $parsedState = Get-Content -Path $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal "committed" $parsedState.status "Sync-UpdateStateAfterUpgrade: status が committed になること"
+    Assert-Equal $false $parsedState.maintenance "Sync-UpdateStateAfterUpgrade: maintenance が false になること"
+    Assert-Equal "v0.0.15" $parsedState.latest_version "Sync-UpdateStateAfterUpgrade: latest_version が v0.0.15 に同期されること"
+    Assert-Equal "v0.0.15" $parsedState.target_version "Sync-UpdateStateAfterUpgrade: target_version が v0.0.15 に同期されること"
+
+} finally {
+    Remove-Item -Path $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host ""
+Write-Host "============================================================"
+Write-Host "setup.ps1 テスト結果: PASS=$($script:Passed) / FAIL=$($script:Failed)"
+Write-Host "============================================================"
+if ($script:Failed -gt 0) {
+    Write-Host "失敗項目:" -ForegroundColor Red
+    foreach ($f in $script:Failures) {
+        Write-Host "  - $f" -ForegroundColor Red
+    }
+    exit 1
+}
+exit 0

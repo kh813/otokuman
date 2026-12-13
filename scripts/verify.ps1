@@ -51,33 +51,13 @@ Invoke-Checked "otokuman.exe version" { & .\bin\otokuman.exe version }
 Invoke-Checked "otokuman.exe selftest" { & .\bin\otokuman.exe selftest }
 Invoke-Checked "updater.exe version" { & .\bin\updater.exe version }
 
-Write-Host "==> 7. PowerShell 5.1 syntax parse & invalid-option rejection check on scripts/setup.ps1"
+Write-Host "==> 7. PowerShell 5.1 comprehensive test suite on scripts/setup.ps1"
 if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
-    Invoke-Checked "PS 5.1 parse setup.ps1" {
-        powershell.exe -NoProfile -Command '$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path .\scripts\setup.ps1), [ref]$null, [ref]$errs); if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }'
+    Invoke-Checked "PS 5.1 parse setup.ps1 & setup.Tests.ps1" {
+        powershell.exe -NoProfile -Command 'foreach ($f in @(".\scripts\setup.ps1", ".\scripts\setup.Tests.ps1")) { $errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs); if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error "${f}: $($_.Message)" }; exit 1 } }'
     }
-    Write-Host "==> Checking setup.ps1 rejects invalid options, stray args, and conflicting flags"
-    $badCases = @(
-        @("-InvalidOption"),
-        @("--invalid-opt"),
-        @("strayarg"),
-        @("-Start", "-Stop"),
-        @("-Restart", "-Uninstall")
-    )
-    foreach ($badArgs in $badCases) {
-        $prevEAP = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $false }
-        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 @badArgs 2>&1
-        $code = $LASTEXITCODE
-        $ErrorActionPreference = $prevEAP
-        if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $true }
-        if ($code -eq 0) {
-            throw "setup.ps1 が無効なオプション '$($badArgs -join ' ')' で終了コード 0 を返しました: $out"
-        }
-    }
-    Invoke-Checked "setup.ps1 -Status (read-only status check)" {
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Status
+    Invoke-Checked "setup.Tests.ps1 (PowerShell 5.1)" {
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.Tests.ps1 -BuiltWebappExe .\bin\otokuman.exe
     }
 }
 
