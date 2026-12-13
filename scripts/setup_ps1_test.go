@@ -106,14 +106,20 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		}
 	}
 
-	// install.ps1 is invoked via `irm ... | iex`: MUST NOT have UTF-8 BOM because
-	// Windows PowerShell 5.1 `irm` leaves U+FEFF before [CmdletBinding()] param(...) and fails ParseException!
+	// install.ps1 is invoked via `irm ... | iex` AND may also be parsed from disk by PS 5.1:
+	// MUST NOT have UTF-8 BOM and MUST be pure 7-bit ASCII so both `irm | iex` and PS 5.1 `-File` work on every locale!
 	instBytes, err := os.ReadFile("../install.ps1")
 	if err != nil {
 		t.Fatalf("failed to read ../install.ps1: %v", err)
 	}
 	if len(instBytes) >= 3 && instBytes[0] == 0xEF && instBytes[1] == 0xBB && instBytes[2] == 0xBF {
 		t.Errorf("../install.ps1 must NOT have UTF-8 BOM (breaks `irm ... | iex` in Windows PowerShell 5.1)")
+	}
+	for idx, b := range instBytes {
+		if b > 0x7F {
+			t.Errorf("../install.ps1 must be pure 7-bit ASCII for PS 5.1 irm|iex & -File compatibility (found byte 0x%02X at offset %d)", b, idx)
+			break
+		}
 	}
 	if strings.Contains(string(instBytes), ")?.") {
 		t.Errorf("../install.ps1 contains PowerShell 7-only null-conditional syntax")

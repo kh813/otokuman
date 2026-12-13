@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    otokuman Windows ワンライナーインストーラ（Downloads にゴミを残さず単一フォルダへ直接デプロイ）
+    otokuman Windows one-liner installer (deploys to a single directory without leaving files in Downloads).
 .DESCRIPTION
-    GitHub Releases から最新版 ZIP と checksums.txt を一時フォルダ (%TEMP%) に取得し、
-    SHA-256 検証および selftest 通過後に、指定フォルダ（既定: C:\otokuman）の 1 箇所だけへ展開・セットアップします。
-    一時フォルダは完了後に自動削除されます。
+    Downloads the latest release ZIP and checksums.txt into %TEMP%, verifies SHA-256 and runs
+    `otokuman.exe selftest`, then extracts directly into the chosen single deploy directory
+    (default: C:\otokuman) and runs otokuman-ctl.ps1. Temporary files are always deleted on exit.
 .EXAMPLE
     irm https://raw.githubusercontent.com/kh813/otokuman/main/install.ps1 | iex
 .EXAMPLE
@@ -82,13 +82,13 @@ if ($MyInvocation.InvocationName -eq '.') {
 }
 
 if (-not (Test-InstallIsAdmin)) {
-    Write-Host "【エラー】管理者権限の PowerShell で実行してください。" -ForegroundColor Red
+    Write-Host "[ERROR] Please run this installer from an Administrator PowerShell window." -ForegroundColor Red
     return
 }
 
 $osVer = [System.Environment]::OSVersion.Version
 if ($osVer.Major -lt 10) {
-    throw "Windows 10 / 11 以上が必要です (検出: $osVer)。"
+    throw "Windows 10 / 11 or later is required (detected: $osVer)."
 }
 
 $legacyProgramFilesDir = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "otokuman" } else { "C:\Program Files\otokuman" }
@@ -99,14 +99,14 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     $suggestedDir = "C:\otokuman"
     if ($existingSvcDir -and (-not (Test-InstallPathsEqual -A $existingSvcDir -B $legacyProgramFilesDir))) {
         $suggestedDir = $existingSvcDir
-        Write-Host "既存のデプロイ先が検出されました: $existingSvcDir" -ForegroundColor Cyan
+        Write-Host "Detected existing deploy directory: $existingSvcDir" -ForegroundColor Cyan
     } elseif ($existingSvcDir -and (Test-InstallPathsEqual -A $existingSvcDir -B $legacyProgramFilesDir)) {
-        Write-Host "旧既定パス ($legacyProgramFilesDir) の導入が検出されました。" -ForegroundColor Yellow
-        Write-Host "新しい単一デプロイ先 (既定: C:\otokuman) へ移行します（DB・画像・設定は $DataDir に保持されます）。" -ForegroundColor Yellow
+        Write-Host "Detected legacy installation at $legacyProgramFilesDir." -ForegroundColor Yellow
+        Write-Host "Migrating to single deploy directory (default: C:\otokuman). Data in $DataDir is preserved." -ForegroundColor Yellow
     }
 
     if (-not $NonInteractive) {
-        $inputDir = Read-Host "デプロイ先フォルダを入力してください [Enter で既定: $suggestedDir]"
+        $inputDir = Read-Host "Deploy directory [Press Enter for default: $suggestedDir]"
         if ([string]::IsNullOrWhiteSpace($inputDir)) {
             $InstallDir = $suggestedDir
         } else {
@@ -123,8 +123,8 @@ if ($existingSvcDir -and (-not (Test-InstallPathsEqual -A $existingSvcDir -B $In
     if (Test-InstallPathsEqual -A $existingSvcDir -B $legacyProgramFilesDir) {
         $isLegacyMigration = $true
     } else {
-        Write-Host "【エラー】すでに別フォルダ ($existingSvcDir) で otokuman サービスが登録されています。" -ForegroundColor Red
-        Write-Host "重複配置を防ぐため中止しました。既存先を更新する場合は -InstallDir `"$existingSvcDir`" を指定するか、先に旧環境で --uninstall を実行してください。" -ForegroundColor Yellow
+        Write-Host "[ERROR] otokuman service is already registered in another folder: $existingSvcDir" -ForegroundColor Red
+        Write-Host "To avoid duplicate copies, pass -InstallDir `"$existingSvcDir`" or run --uninstall in the old folder first." -ForegroundColor Yellow
         return
     }
 }
@@ -136,28 +136,28 @@ $apiUrl = if ($Version) {
     "https://api.github.com/repos/$Repo/releases/latest"
 }
 
-Write-Host "==> otokuman リリース情報を取得しています ($Repo)..." -ForegroundColor Cyan
+Write-Host "==> Fetching otokuman release metadata ($Repo)..." -ForegroundColor Cyan
 $headers = @{ "User-Agent" = "otokuman-installer"; "Accept" = "application/vnd.github+json" }
 $rel = Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Get
 $tag = "$($rel.tag_name)".Trim()
 if (-not $tag) {
-    throw "GitHub Releases から有効なバージョンタグを取得できませんでした。"
+    throw "Failed to resolve release tag from GitHub Releases."
 }
 
 $assets = @($rel.assets)
 $zipAsset = $assets | Where-Object { $_.name -eq "otokuman-win-x64.zip" } | Select-Object -First 1
 $chkAsset = $assets | Where-Object { $_.name -eq "checksums.txt" } | Select-Object -First 1
 if (-not $zipAsset -or -not $chkAsset) {
-    throw "リリース $tag に otokuman-win-x64.zip または checksums.txt が見つかりません。"
+    throw "Release $tag is missing otokuman-win-x64.zip or checksums.txt."
 }
 foreach ($u in @($zipAsset.browser_download_url, $chkAsset.browser_download_url)) {
     if ($u -notmatch '^https://(github\.com|[a-z0-9-]+\.githubusercontent\.com)/') {
-        throw "許可されていないダウンロード元 URL を拒否しました: $u"
+        throw "Rejected untrusted download URL: $u"
     }
 }
 
 if ($WhatIfPreference) {
-    Write-Host "WhatIf: $tag を一時フォルダへダウンロード・検証し、$InstallDir へ直接展開してセットアップを実行します。"
+    Write-Host "WhatIf: would download and verify $tag in %TEMP%, then deploy to $InstallDir."
     return
 }
 
@@ -168,7 +168,7 @@ try {
     $zipPath = Join-Path $tmpDir "otokuman-win-x64.zip"
     $chkPath = Join-Path $tmpDir "checksums.txt"
 
-    Write-Host "==> $tag を一時フォルダへダウンロードしています..." -ForegroundColor Cyan
+    Write-Host "==> Downloading $tag to temporary directory..." -ForegroundColor Cyan
     $prevProg = $ProgressPreference
     $ProgressPreference = 'SilentlyContinue'
     Invoke-WebRequest -Uri $chkAsset.browser_download_url -OutFile $chkPath -Headers $headers -UseBasicParsing
@@ -176,13 +176,13 @@ try {
     $ProgressPreference = $prevProg
 
     $chkLine = @(Get-Content $chkPath) | Where-Object { $_ -match 'otokuman-win-x64\.zip\s*$' } | Select-Object -First 1
-    if (-not $chkLine) { throw "checksums.txt に otokuman-win-x64.zip のハッシュがありません。" }
+    if (-not $chkLine) { throw "checksums.txt does not contain an entry for otokuman-win-x64.zip." }
     $expectedHash = ($chkLine -split '\s+')[0].ToLowerInvariant()
     $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualHash -ne $expectedHash) {
-        throw "SHA-256 チェックサムが一致しません (expected=$expectedHash actual=$actualHash)"
+        throw "SHA-256 checksum mismatch (expected=$expectedHash actual=$actualHash)"
     }
-    Write-Host "==> SHA-256 検証 OK ($tag)" -ForegroundColor Green
+    Write-Host "==> SHA-256 verified OK ($tag)" -ForegroundColor Green
 
     $extractDir = Join-Path $tmpDir "extracted"
     Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
@@ -191,16 +191,15 @@ try {
     $newUpd = Join-Path $extractDir "updater.exe"
     $newCtl = Join-Path $extractDir "otokuman-ctl.ps1"
     if (-not (Test-Path $newWeb) -or -not (Test-Path $newUpd) -or -not (Test-Path $newCtl)) {
-        throw "展開した ZIP に必要なファイル (otokuman.exe / updater.exe / otokuman-ctl.ps1) が揃っていません。"
+        throw "Extracted ZIP is missing required files (otokuman.exe / updater.exe / otokuman-ctl.ps1)."
     }
 
-    Write-Host "==> 新版の事前検証 (selftest) を実行しています..." -ForegroundColor Cyan
+    Write-Host "==> Running pre-deploy selftest..." -ForegroundColor Cyan
     & $newWeb selftest
     if ($LASTEXITCODE -ne 0) {
-        throw "selftest に失敗しました (exit code: $LASTEXITCODE)。既存環境は変更されていません。"
+        throw "selftest failed (exit code: $LASTEXITCODE). Existing environment was not modified."
     }
 
-    # Stop existing services before updating files or migrating from legacy Program Files
     foreach ($svcName in @("otokuman-updater", "otokuman")) {
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
         if ($svcObj) {
@@ -224,7 +223,7 @@ try {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     }
 
-    Write-Host "==> $InstallDir へデプロイしています..." -ForegroundColor Cyan
+    Write-Host "==> Deploying to $InstallDir..." -ForegroundColor Cyan
     foreach ($fileName in @("otokuman.exe", "updater.exe", "otokuman-ctl.ps1", "config.yaml.example", "README.md")) {
         $src = Join-Path $extractDir $fileName
         if (Test-Path $src) {
@@ -236,10 +235,10 @@ try {
     $ctlArgs = @("-InstallDir", $InstallDir, "-DataDir", $DataDir)
     if ($SkipOllama) { $ctlArgs += "-SkipOllama" }
 
-    Write-Host "==> 初期セットアップを実行しています ($deployedCtl)..." -ForegroundColor Cyan
+    Write-Host "==> Running initial setup ($deployedCtl)..." -ForegroundColor Cyan
     & $deployedCtl @ctlArgs
     if ($LASTEXITCODE -ne 0) {
-        throw "otokuman-ctl.ps1 の実行に失敗しました (exit code: $LASTEXITCODE)。"
+        throw "otokuman-ctl.ps1 failed (exit code: $LASTEXITCODE)."
     }
 
     if ($SetupRapidOcr) {
@@ -247,30 +246,30 @@ try {
         if ($SkipOllama) { $rapidArgs += "-SkipOllama" }
         & $deployedCtl @rapidArgs
         if ($LASTEXITCODE -ne 0) {
-            throw "RapidOCR セットアップに失敗しました (exit code: $LASTEXITCODE)。"
+            throw "RapidOCR setup failed (exit code: $LASTEXITCODE)."
         }
     }
 
     if ($isLegacyMigration -and (Test-Path $legacyProgramFilesDir)) {
         Write-Host ""
-        Write-Host "【移行案内】旧フォルダ ($legacyProgramFilesDir) は不要になりました。" -ForegroundColor Yellow
+        Write-Host "[MIGRATION] Legacy folder ($legacyProgramFilesDir) is no longer needed." -ForegroundColor Yellow
         if (-not $NonInteractive) {
-            $rmAns = Read-Host "旧フォルダ ($legacyProgramFilesDir) を今すぐ削除しますか？ [Y/n]"
+            $rmAns = Read-Host "Delete legacy folder ($legacyProgramFilesDir) now? [Y/n]"
             if ([string]::IsNullOrWhiteSpace($rmAns) -or $rmAns -match '^[Yy]') {
                 Remove-Item -Path $legacyProgramFilesDir -Recurse -Force -ErrorAction SilentlyContinue
-                Write-Host "旧フォルダ ($legacyProgramFilesDir) を削除しました。" -ForegroundColor Green
+                Write-Host "Deleted legacy folder ($legacyProgramFilesDir)." -ForegroundColor Green
             }
         } else {
-            Write-Host "  不要な旧フォルダは手動で削除してください: Remove-Item -Recurse -Force `"$legacyProgramFilesDir`"" -ForegroundColor Yellow
+            Write-Host "  Remove legacy folder manually: Remove-Item -Recurse -Force `"$legacyProgramFilesDir`"" -ForegroundColor Yellow
         }
     }
 
     Write-Host ""
     Write-Host "============================================================" -ForegroundColor Green
-    Write-Host "otokuman ($tag) のデプロイが完了しました！" -ForegroundColor Green
-    Write-Host "  デプロイ先  : $InstallDir" -ForegroundColor Green
-    Write-Host "  データ保存先: $DataDir" -ForegroundColor Green
-    Write-Host "  管理コマンド: 新しい PowerShell からどこでも 'otokuman-ctl --status' 等を実行できます" -ForegroundColor Green
+    Write-Host "otokuman ($tag) deployment completed!" -ForegroundColor Green
+    Write-Host "  Deploy dir : $InstallDir" -ForegroundColor Green
+    Write-Host "  Data dir   : $DataDir" -ForegroundColor Green
+    Write-Host "  CLI        : Open a new PowerShell and run 'otokuman-ctl --status' from anywhere" -ForegroundColor Green
     Write-Host "============================================================" -ForegroundColor Green
 } finally {
     Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
