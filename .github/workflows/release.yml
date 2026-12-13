@@ -75,23 +75,7 @@ jobs:
             echo "OTOKUMAN_SIGNING_PRIVATE_KEY secret is required" >&2
             exit 1
           fi
-          go run -e /dev/stdin << 'EOF'
-          package main
-          import (
-            "crypto/ed25519"
-            "encoding/base64"
-            "os"
-          )
-          func main() {
-            seed, err := base64.StdEncoding.DecodeString(os.Getenv("SIGNING_PRIVATE_KEY"))
-            if err != nil { panic(err) }
-            priv := ed25519.NewKeyFromSeed(seed)
-            data, err := os.ReadFile("release_assets/checksums.txt")
-            if err != nil { panic(err) }
-            sig := ed25519.Sign(priv, data)
-            if err := os.WriteFile("release_assets/checksums.txt.sig", []byte(base64.StdEncoding.EncodeToString(sig)+"\n"), 0600); err != nil { panic(err) }
-          }
-          EOF
+          go run ./scripts/sign.go release_assets/checksums.txt release_assets/checksums.txt.sig
 
       - name: Upload artifact for Windows smoke verification
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -108,7 +92,7 @@ jobs:
           if [ "${{ steps.meta.outputs.is_prerelease }}" = "true" ]; then
             FLAGS="$FLAGS --prerelease"
           fi
-          gh release create "${GITHUB_REF_NAME}" release_assets/* $FLAGS
+          gh release create "${GITHUB_REF_NAME}" release_assets/* --repo "${GITHUB_REPOSITORY}" $FLAGS
 
   windows-artifact-smoke:
     needs: build-and-draft
@@ -140,4 +124,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release edit "${GITHUB_REF_NAME}" --draft=false
+          gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft=false

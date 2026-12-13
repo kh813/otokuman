@@ -1,8 +1,8 @@
 # Changelog
 
-## v0.5.0 (2026-12-13)
+## v0.0.1 (2026-12-13)
 
-- 初回実装（仕様書 `otokuman_v0.5.md` 準拠）
+- 初回リリース（仕様書 `otokuman_v0.5.md` 準拠）
 - 純 Go (`modernc.org/sqlite`, `CGO_ENABLED=0`) による SQLite WAL 永続化・マイグレーション・残高検算 (`check`)
 - Cloudflare Access JWT (JWKS キャッシュ・未知 `kid` 再取得)・Origin/CSRF 検証・セキュリティヘッダ・メンテナンスモード
 - 画像アップロード検証（マジックバイト・画像爆弾対策・EXIF 補正＆完全除去・UUID・重複検知・24h tmp 掃除）・純 Go バーコード/QR 解析・ローカル Ollama / OpenAI 互換 OCR 連携
