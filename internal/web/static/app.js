@@ -153,9 +153,25 @@
     if (dotDesktop) dotDesktop.classList.toggle('hidden', !hasUpdate);
     if (dotMobile) dotMobile.classList.toggle('hidden', !hasUpdate);
     if (hasUpdate) {
-      html.push(`<div class="banner banner-warn"><span>新しいバージョン (${esc(state.updateStatus.latest_version)}) が利用可能です。</span><a href="#settings" class="btn btn-sm btn-secondary">更新を確認</a></div>`);
+      html.push(`<div class="banner banner-warn"><span>新しいバージョン (${esc(state.updateStatus.latest_version)}) が利用可能です。</span><a href="#settings" id="btn-banner-update" class="btn btn-sm btn-secondary">更新を確認</a></div>`);
     }
     el.innerHTML = html.join('');
+    const bannerUpdateBtn = document.getElementById('btn-banner-update');
+    if (bannerUpdateBtn) {
+      bannerUpdateBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const scrollToUpdate = () => {
+          const card = document.getElementById('update-card');
+          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
+        if (location.hash === '#settings') {
+          scrollToUpdate();
+        } else {
+          location.hash = '#settings';
+          setTimeout(scrollToUpdate, 300);
+        }
+      });
+    }
   }
 
   // --- Router ---
@@ -959,15 +975,17 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="update-card">
         <h2 style="margin-top:0;">アップデート</h2>
         <div style="font-size:0.9rem;margin-bottom:12px;">
           <div>現在のバージョン: <strong>${esc(up ? up.current_version : (state.meta ? state.meta.version : '-'))}</strong></div>
           <div>最新版: <strong>${esc(up && up.latest_version ? up.latest_version : '未確認')}</strong></div>
           <div>自動適用: <strong>${state.meta && state.meta.update_auto_apply ? '有効（毎日 ' + esc(state.meta.update_apply_time) + ' JST / Stable のみ）' : '無効'}</strong></div>
           <div>チャンネル: <strong>${esc(state.meta ? state.meta.update_channel : 'stable')}</strong></div>
+          ${up && up.last_check_at ? `<div>最終確認: ${esc(up.last_check_at.slice(0, 19).replace('T', ' '))}</div>` : ''}
           ${up && up.last_result ? `<div>直近の結果: ${esc(up.last_result)}</div>` : ''}
         </div>
+        <div id="update-feedback" style="font-size:0.88rem;color:var(--primary);margin-bottom:10px;"></div>
         <div class="btn-group">
           <button id="btn-update-check" class="btn btn-secondary">今すぐ確認</button>
           ${up && up.update_available ? '<button id="btn-update-apply" class="btn btn-primary">今すぐ更新して再起動</button>' : ''}
@@ -1022,14 +1040,27 @@
     });
 
     const btnCheck = document.getElementById('btn-update-check');
+    const fbEl = document.getElementById('update-feedback');
     if (btnCheck) {
       btnCheck.addEventListener('click', async () => {
         btnCheck.disabled = true;
+        btnCheck.textContent = '確認中...';
+        if (fbEl) fbEl.textContent = 'GitHub Releases を確認しています...';
         try {
           const res = await apiFetch('/api/update/check', { method: 'POST', body: '{}' });
-          showToast(res.update_available ? `新版 ${res.latest_version} が見つかりました` : '最新版です');
+          const msg = res.update_available
+            ? `新しいバージョン ${res.latest_version} が見つかりました。「今すぐ更新して再起動」から適用できます。`
+            : `現在のバージョン (${res.current_version}) が最新です。`;
+          showToast(msg);
           await renderSettingsView();
-        } catch (err) { alert(err.message); btnCheck.disabled = false; }
+          const newFb = document.getElementById('update-feedback');
+          if (newFb) newFb.textContent = msg;
+        } catch (err) {
+          if (fbEl) fbEl.textContent = '確認エラー: ' + err.message;
+          alert(err.message);
+          btnCheck.disabled = false;
+          btnCheck.textContent = '今すぐ確認';
+        }
       });
     }
 
@@ -1038,10 +1069,36 @@
       btnApply.addEventListener('click', async () => {
         if (!confirm('バックアップを作成したうえで最新版へ更新し、サービスを再起動します。実行してよろしいですか？')) return;
         btnApply.disabled = true;
+        btnApply.textContent = '更新適用中...';
+        if (fbEl) fbEl.textContent = 'ダウンロード・署名検証・事前バックアップ・再起動を実行しています...';
+        const waitAndReload = async () => {
+          for (let i = 0; i < 45; i++) {
+            await new Promise((r) => setTimeout(r, 2000));
+            try {
+              const hz = await fetch('/healthz', { cache: 'no-store' });
+              if (hz.ok) {
+                location.reload();
+                return;
+              }
+            } catch (_) {}
+          }
+        };
         try {
           const res = await apiFetch('/api/update/apply', { method: 'POST', body: JSON.stringify({ confirm: true }) });
-          showToast(res.message || '更新を開始しました。再起動までお待ちください。');
-        } catch (err) { alert(err.message); btnApply.disabled = false; }
+          showToast(res.message || '更新を開始しました。再起動完了後に自動再読み込みします。');
+          await waitAndReload();
+        } catch (err) {
+          // If connection dropped because updater stopped the webapp service during swap, wait for restart
+          if (err && (err.name === 'TypeError' || String(err.message).includes('Failed to fetch'))) {
+            if (fbEl) fbEl.textContent = 'サービスを再起動しています。復旧後に自動で再読み込みします...';
+            await waitAndReload();
+            return;
+          }
+          if (fbEl) fbEl.textContent = '更新エラー: ' + err.message;
+          alert(err.message);
+          btnApply.disabled = false;
+          btnApply.textContent = '今すぐ更新して再起動';
+        }
       });
     }
   }

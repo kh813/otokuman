@@ -2,7 +2,7 @@
 // セキュリティ要件 (仕様書第9章):
 // 静的アセットのみキャッシュし、API応答・券面画像・バーコード・個人情報を含むHTMLは絶対にキャッシュしない。
 
-const CACHE_NAME = 'otokuman-static-v1';
+const CACHE_NAME = 'otokuman-static-v2';
 const STATIC_ASSETS = [
   '/styles.css',
   '/app.js',
@@ -50,16 +50,15 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const networkFetch = fetch(req).then((resp) => {
+    fetch(req)
+      .then((resp) => {
         const cc = (resp.headers.get('Cache-Control') || '').toLowerCase();
         if (resp.ok && !cc.includes('no-store') && !cc.includes('private')) {
           const clone = resp.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return resp;
-      });
-      return cached || networkFetch;
-    })
+      })
+      .catch(() => caches.match(req))
   );
 });
