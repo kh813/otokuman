@@ -101,6 +101,20 @@ func TestConfigValidationGuards(t *testing.T) {
 	})
 }
 
+func TestConfigExampleFileIsValid(t *testing.T) {
+	examplePath := filepath.Join("..", "..", "config.yaml.example")
+	cfg, created, err := LoadOrInit(examplePath)
+	if err != nil {
+		t.Fatalf("config.yaml.example failed LoadOrInit/Validate: %v", err)
+	}
+	if created {
+		t.Fatal("expected config.yaml.example to already exist")
+	}
+	if cfg.Server.Listen != "127.0.0.1:8080" || cfg.Timezone != "Asia/Tokyo" {
+		t.Fatalf("unexpected values in config.yaml.example: %+v", cfg)
+	}
+}
+
 func mustRead(t *testing.T, p string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(p)

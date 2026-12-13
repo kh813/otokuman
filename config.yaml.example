@@ -1,0 +1,91 @@
+# otokuman 設定ファイルサンプル (config.yaml.example)
+# 実運用時の配置先 (Windows): C:\ProgramData\otokuman\config.yaml
+# ※ Webhook URL やトークンなどの秘密情報はこのファイルに書かず、環境変数で設定してください。
+
+server:
+  # セキュリティ要件により 127.0.0.1 / ::1 / localhost のみ許可
+  listen: "127.0.0.1:8080"
+  # 通知本文のリンクや CSRF Origin 検証に使用
+  public_url: "https://vouchers.example.com"
+  # 空ならバイナリ埋め込み静的ファイルを使用（開発時のみ外部ディレクトリを指定）
+  static_dir: ""
+
+auth:
+  # cf_access (本番必須) | none (開発専用: 127.0.0.1 かつ --dev-no-auth 指定時のみ起動可)
+  mode: cf_access
+  # Cloudflare Access のチームドメイン
+  team_domain: "yourteam.cloudflareaccess.com"
+  # Cloudflare Access アプリケーションの AUD タグ
+  audience: ""
+  # 許可するメールアドレス一覧（空配列なら Access 側の判定のみ）
+  allowed_emails: []
+
+ocr:
+  # ollama | openai_compat
+  provider: ollama
+  # 外部送信防止のためループバック (127.0.0.1 / localhost / ::1) のみ許可
+  base_url: "http://127.0.0.1:11434"
+  # 使用するローカル VLM モデル名（例: qwen2.5vl:7b, gemma3:4b 等。空なら OCR 無効・手動入力のみ）
+  model: ""
+  timeout_sec: 120
+  max_image_px: 1600
+  keep_alive: "5m"
+  rate_limit_per_min: 10
+
+upload:
+  # 1ファイル上限 (既定 10MB)
+  max_bytes: 10485760
+  # 未確定の一時画像を自動削除するまでの時間 (時間)
+  tmp_ttl_hours: 24
+  # 画像爆弾対策の最大画素数 (既定 2500万画素)
+  max_pixels: 25000000
+
+notify:
+  enabled: true
+  # 毎日の通知時刻 (JST, HH:MM)
+  time: "09:00"
+  # 期限の何日前に通知するか
+  days_before: [30, 7, 3, 1, 0]
+  request_timeout_sec: 10
+  # 送信失敗時の自動再試行間隔 (秒: 1分 / 5分 / 30分)
+  retry_delays_sec: [60, 300, 1800]
+  # Webhook URL 本体は環境変数で指定（config.yaml には環境変数名のみ記載）
+  destinations:
+    - id: googlechat-main
+      type: googlechat
+      env: APP_WEBHOOK_GOOGLECHAT_MAIN_URL
+      enabled: true
+    - id: slack-main
+      type: slack
+      env: APP_WEBHOOK_SLACK_MAIN_URL
+      enabled: true
+
+update:
+  # 配布元リポジトリと署名公開鍵はビルド時にバイナリへ固定埋め込み
+  check_enabled: true
+  check_interval_hours: 24
+  # stable | prerelease
+  channel: stable
+  # Stable 版の夜間自動適用（prerelease は手動適用のみ）
+  auto_apply: true
+  # 毎日の自動適用時刻 (JST。03:00 のバックアップ完了後)
+  apply_time: "03:30"
+  # 自動適用チャンネルは stable 固定
+  apply_channel: stable
+  # PC 停止・スリープ中の取りこぼし補完猶予 (時間)
+  catch_up_hours: 12
+  # 更新結果を Webhook へ通知（券情報・秘密情報は含めない）
+  notify_result: true
+  health_timeout_sec: 60
+
+backup:
+  enabled: true
+  # 毎日の自動バックアップ時刻 (JST, HH:MM)
+  time: "03:00"
+  # 保持世代数
+  keep: 14
+  # 別ディスク / NAS 等への複製先パス（任意）
+  copy_to: ""
+
+# 時刻は JST (Asia/Tokyo) 固定
+timezone: "Asia/Tokyo"

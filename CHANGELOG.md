@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.0.6 (2026-12-13)
+
+- `config.yaml.example` をリポジトリおよび全 OS のリリース配布 ZIP に同梱（スキーマ自動検証テスト付き）
+
 ## v0.0.5 (2026-12-13)
 
 - `scripts/setup.ps1` に `-ForceUpgrade`（別名 `--force-upgrade`）を追加（GitHub Releases から最新版 ZIP を直接取得し、SHA-256 検証・`selftest`・サービス一時停止・バイナリ置換・`setup.ps1` 自身の更新・`check` を自動実行。既存データは保持）
