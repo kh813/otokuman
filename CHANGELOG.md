@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.0.7 (2026-12-13)
+
+- ローカル／同一 LAN 内の IP からそのままアクセスできるよう既定設定を `server.listen: "0.0.0.0:8080"`・`auth.mode: none` に変更（Cloudflare Access JWT 認証は `auth.mode: cf_access` で引き続き任意有効化可能）
+- LAN プライベート IP 経由の同一オリジン書き込みを CSRF 検証で許可（外部オリジンは引き続き拒否）
+- `scripts/setup.ps1` で LAN 内 (LocalSubnet) ポート 8080 許可規則を作成し、サービス自動起動＋ローカル/LAN アクセス URL を表示
+- `otokuman serve` 起動時にローカル URL と LAN IP URL を一覧表示
+- `updater` の `/healthz` 監視が `0.0.0.0` 待ち受け時にも Windows 上で `127.0.0.1` へ接続するよう修正
+
 ## v0.0.6 (2026-12-13)
 
 - `config.yaml.example` をリポジトリおよび全 OS のリリース配布 ZIP に同梱（スキーマ自動検証テスト付き）

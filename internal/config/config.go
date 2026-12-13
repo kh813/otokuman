@@ -92,12 +92,12 @@ type BackupConfig struct {
 func Default() *Config {
 	return &Config{
 		Server: ServerConfig{
-			Listen:    "127.0.0.1:8080",
-			PublicURL: "https://vouchers.example.com",
+			Listen:    "0.0.0.0:8080",
+			PublicURL: "",
 			StaticDir: "",
 		},
 		Auth: AuthConfig{
-			Mode:          "cf_access",
+			Mode:          "none",
 			TeamDomain:    "yourteam.cloudflareaccess.com",
 			Audience:      "",
 			AllowedEmails: []string{},
@@ -257,13 +257,13 @@ func writeDefaultAtomic(path string, cfg *Config) error {
 
 // Validate checks structural and security invariants of the configuration.
 func (c *Config) Validate(opts ValidateOptions) error {
-	// 1. Server listen must be valid host:port and loopback-only (spec section 9)
+	// 1. Server listen must be valid host:port (0.0.0.0, ::, loopback, or private LAN IP)
 	host, port, err := net.SplitHostPort(c.Server.Listen)
 	if err != nil || port == "" {
 		return fmt.Errorf("server.listen が不正です (%q): host:port 形式で指定してください", c.Server.Listen)
 	}
-	if !IsLoopbackHost(host) {
-		return fmt.Errorf("セキュリティ要件により server.listen はループバック (127.0.0.1 / ::1 / localhost) のみ許可されています: %q", c.Server.Listen)
+	if !IsAllowedListenHost(host) {
+		return fmt.Errorf("server.listen には 0.0.0.0 / ループバック / プライベート LAN IP のみ指定できます: %q", c.Server.Listen)
 	}
 
 	if c.Server.PublicURL != "" {
@@ -273,7 +273,7 @@ func (c *Config) Validate(opts ValidateOptions) error {
 		}
 	}
 
-	// 2. Auth validation
+	// 2. Auth validation (Cloudflare Access is optional and disabled by default: mode=none)
 	switch c.Auth.Mode {
 	case "cf_access":
 		if opts.RequireServeAuth {
@@ -285,14 +285,9 @@ func (c *Config) Validate(opts ValidateOptions) error {
 			}
 		}
 	case "none":
-		if opts.RequireServeAuth && !opts.AllowNoAuth {
-			return fmt.Errorf("auth.mode: none は開発専用フラグ (--dev-no-auth または OTOKUMAN_DEV_NO_AUTH=1) が明示された場合のみ許可されます")
-		}
-		if !IsLoopbackHost(host) {
-			return fmt.Errorf("auth.mode: none はループバック待ち受け時のみ許可されます")
-		}
+		// Local / LAN access without Cloudflare Access (default)
 	default:
-		return fmt.Errorf("auth.mode が不正です (%q): cf_access または none を指定してください", c.Auth.Mode)
+		return fmt.Errorf("auth.mode が不正です (%q): none または cf_access を指定してください", c.Auth.Mode)
 	}
 
 	// 3. OCR validation (loopback-only to prevent external OCR leakage)
@@ -395,6 +390,38 @@ func IsLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
+}
+
+// IsAllowedListenHost allows 0.0.0.0, ::, loopback, and private/link-local LAN IPs.
+func IsAllowedListenHost(host string) bool {
+	h := strings.TrimSpace(strings.Trim(host, "[]"))
+	if h == "" {
+		return true
+	}
+	if IsLoopbackHost(h) {
+		return true
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	return ip.IsUnspecified() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+// IsLocalOrPrivateHost reports whether host is loopback, private LAN IP, or a .local hostname.
+func IsLocalOrPrivateHost(host string) bool {
+	h := strings.TrimSpace(strings.Trim(host, "[]"))
+	if h == "" {
+		return false
+	}
+	if IsLoopbackHost(h) || strings.HasSuffix(strings.ToLower(h), ".local") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
 // ValidateLoopbackURL ensures an HTTP(S) URL points strictly to a loopback address.

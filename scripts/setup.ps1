@@ -33,7 +33,8 @@ $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
 $OllamaTaskName = "otokuman-ollama-autostart"
-$FirewallRuleName = "otokuman-block-external-8080"
+$FirewallRuleName = "otokuman-allow-lan-8080"
+$LegacyBlockFirewallRule = "otokuman-block-external-8080"
 
 if ($KeepData -and $PurgeData) {
     throw "-KeepData と -PurgeData は同時に指定できません。"
@@ -103,6 +104,54 @@ function Test-SafePathForPurge {
         return $false
     }
     return $true
+}
+
+function Show-AccessURLs {
+    param([string]$CfgPath)
+    $listenAddr = "0.0.0.0:8080"
+    if (Test-Path $CfgPath) {
+        $listenLine = Select-String -Path $CfgPath -Pattern '^\s*listen:\s*"?([^"#\s]+)"?' | Select-Object -First 1
+        if ($listenLine -and $listenLine.Matches[0].Groups[1].Value) {
+            $listenAddr = $listenLine.Matches[0].Groups[1].Value
+        }
+    }
+    $port = "8080"
+    if ($listenAddr -match ':(\d+)$') { $port = $Matches[1] }
+
+    Write-Host ""
+    Write-Host "============================================================"
+    Write-Host "otokuman アクセス URL:"
+    Write-Host "  この PC から : http://127.0.0.1:$port/"
+    if ($listenAddr -match '^(0\.0\.0\.0|\[::\]|):') {
+        $lanIPs = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.IPAddress -ne '127.0.0.1' -and
+                $_.IPAddress -notlike '169.254.*' -and
+                $_.PrefixOrigin -ne 'WellKnown'
+            } | Select-Object -ExpandProperty IPAddress -Unique
+        foreach ($ip in $lanIPs) {
+            Write-Host "  LAN 内から   : http://${ip}:$port/"
+        }
+    } else {
+        Write-Host "  指定アドレス : http://$listenAddr/"
+    }
+    Write-Host "  設定ファイル : $CfgPath"
+    Write-Host "============================================================"
+}
+
+function Set-LanFirewallRule {
+    # Remove legacy block rule if present from older versions
+    $legacy = Get-NetFirewallRule -DisplayName $LegacyBlockFirewallRule -ErrorAction SilentlyContinue
+    if ($legacy) {
+        if ($PSCmdlet.ShouldProcess($LegacyBlockFirewallRule, "旧ブロック規則の削除")) {
+            Remove-NetFirewallRule -DisplayName $LegacyBlockFirewallRule
+        }
+    }
+    if (-not (Get-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue)) {
+        if ($PSCmdlet.ShouldProcess($FirewallRuleName, "LAN 内 (LocalSubnet) ポート 8080 許可規則作成")) {
+            New-NetFirewallRule -DisplayName $FirewallRuleName -Direction Inbound -Protocol TCP -LocalPort 8080 -RemoteAddress LocalSubnet -Action Allow | Out-Null
+        }
+    }
 }
 
 # ==============================================================================
@@ -193,18 +242,28 @@ if ($ForceUpgrade) {
         Copy-Item -Path $newWeb -Destination (Join-Path $InstallDir "otokuman.exe") -Force
         Copy-Item -Path $newUpd -Destination (Join-Path $InstallDir "updater.exe") -Force
 
-        # Also update setup.ps1 next to the current script if available in ZIP
+        # Also update setup.ps1 and config.yaml.example next to the current script if available in ZIP
         $newSetup = Join-Path $extractDir "scripts\setup.ps1"
         if ((Test-Path $newSetup) -and $PSCommandPath -and (Test-Path $PSCommandPath)) {
             Copy-Item -Path $newSetup -Destination $PSCommandPath -Force
         }
+        $newExample = Join-Path $extractDir "config.yaml.example"
+        if ((Test-Path $newExample) -and $PSScriptRoot) {
+            $rootDir = Split-Path -Parent $PSScriptRoot
+            if ($rootDir -and (Test-Path $rootDir)) {
+                Copy-Item -Path $newExample -Destination (Join-Path $rootDir "config.yaml.example") -Force
+            }
+        }
 
-        if ($wasWebRunning) { Start-Service -Name $WebappServiceName }
-        if ($wasUpdRunning) { Start-Service -Name $UpdaterServiceName }
+        Set-LanFirewallRule
+
+        if ($wasWebRunning) { Start-Service -Name $WebappServiceName -ErrorAction SilentlyContinue }
+        if ($wasUpdRunning) { Start-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue }
 
         $installedWeb = Join-Path $InstallDir "otokuman.exe"
         & $installedWeb version
         & $installedWeb check
+        Show-AccessURLs (Join-Path $DataDir "config.yaml")
         Write-SetupLog "INFO" "強制アップグレード ($tag) が完了しました。"
     } finally {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -253,12 +312,14 @@ if ($Uninstall) {
             }
         }
 
-        # Remove ONLY app-owned firewall rule
-        $fw = Get-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue
-        if ($fw) {
-            if ($PSCmdlet.ShouldProcess($FirewallRuleName, "アプリ専用ファイアウォール規則削除")) {
-                Remove-NetFirewallRule -DisplayName $FirewallRuleName
-                $completed += "ファイアウォール規則削除: $FirewallRuleName"
+        # Remove ONLY app-owned firewall rules
+        foreach ($ruleName in @($FirewallRuleName, $LegacyBlockFirewallRule)) {
+            $fw = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+            if ($fw) {
+                if ($PSCmdlet.ShouldProcess($ruleName, "アプリ専用ファイアウォール規則削除")) {
+                    Remove-NetFirewallRule -DisplayName $ruleName
+                    $completed += "ファイアウォール規則削除: $ruleName"
+                }
             }
         }
 
@@ -471,12 +532,8 @@ if ($PSCmdlet.ShouldProcess($InstallDir, "INSTALL_DIR 管理者専用書込 ACL 
     icacls $InstallDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" | Out-Null
 }
 
-# Block external inbound traffic to port 8080 explicitly (127.0.0.1 only)
-if (-not (Get-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue)) {
-    if ($PSCmdlet.ShouldProcess($FirewallRuleName, "ポート 8080 外部着信ブロック規則作成")) {
-        New-NetFirewallRule -DisplayName $FirewallRuleName -Direction Inbound -Protocol TCP -LocalPort 8080 -RemoteAddress Any -Action Block | Out-Null
-    }
-}
+# Allow inbound port 8080 from LocalSubnet (same LAN) only; remove any legacy block rule
+Set-LanFirewallRule
 
 # 7. Register webapp & updater Windows Services
 $webappExe = Join-Path $InstallDir "otokuman.exe"
@@ -519,33 +576,25 @@ if (Get-Command cloudflared -ErrorAction SilentlyContinue) {
     Write-SetupLog "INFO" "cloudflared は未導入です。外部公開時は Cloudflare Tunnel + Access を構成してください。"
 }
 
-# 8. Run otokuman.exe check and display access URL
+# 8. Run otokuman.exe check, start services, and display access URLs
 if ((Test-Path $webappExe) -and -not $WhatIfPreference) {
     Write-SetupLog "INFO" "otokuman.exe check を実行します..."
     & $webappExe check
 
-    $listenAddr = "127.0.0.1:8080"
-    $cfgPath = Join-Path $DataDir "config.yaml"
-    if (Test-Path $cfgPath) {
-        $listenLine = Select-String -Path $cfgPath -Pattern '^\s*listen:\s*"?([^"#\s]+)"?' | Select-Object -First 1
-        if ($listenLine -and $listenLine.Matches[0].Groups[1].Value) {
-            $listenAddr = $listenLine.Matches[0].Groups[1].Value
+    # Start services automatically so the app is immediately reachable via local / LAN IP
+    foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
+        $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+        if ($svcObj -and $svcObj.Status -ne 'Running') {
+            try {
+                Start-Service -Name $svcName -ErrorAction Stop
+                Write-SetupLog "INFO" "サービス ($svcName) を起動しました。"
+            } catch {
+                Write-SetupLog "WARN" "サービス ($svcName) の自動起動に失敗しました（config.yaml の設定を確認してください）: $($_.Exception.Message)"
+            }
         }
     }
-    Write-Host ""
-    Write-Host "============================================================"
-    Write-Host "otokuman セットアップが完了しました。"
-    Write-Host "  ローカル URL : http://$listenAddr/"
-    Write-Host "  設定ファイル : $cfgPath"
-    Write-Host "------------------------------------------------------------"
-    Write-Host "起動方法:"
-    Write-Host "  [本番 (Cloudflare Access 設定後)]"
-    Write-Host "    config.yaml に auth.team_domain / auth.audience を設定し、"
-    Write-Host "    Start-Service otokuman; Start-Service otokuman-updater"
-    Write-Host "  [ローカル動作確認 (認証なしで 127.0.0.1 のみ起動)]"
-    Write-Host "    config.yaml の auth.mode を none に変更し、"
-    Write-Host "    `"$webappExe`" serve --dev-no-auth"
-    Write-Host "============================================================"
+
+    Show-AccessURLs (Join-Path $DataDir "config.yaml")
 }
 
 Write-SetupLog "INFO" "otokuman セットアップが完了しました。"

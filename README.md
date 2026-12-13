@@ -16,10 +16,10 @@
 # 全検証（gofmt / go vet / staticcheck / 全テスト -race / 3OSクロスビルド / selftest）
 make verify
 
-# ローカル開発起動（127.0.0.1 のみ、明示フラグ付きで認証バイパス）
+# ローカル開発起動（既定は auth.mode: none / 0.0.0.0:8080 でローカル・LAN IP からそのままアクセス可能）
 export OTOKUMAN_DATA_DIR=./data
-# config.yaml の auth.mode を none に変更したうえで実行
-./bin/otokuman serve --dev-no-auth
+./bin/otokuman serve
+# 外部公開する場合は config.yaml で server.listen: "127.0.0.1:8080" および auth.mode: cf_access を有効化してください
 ```
 
 ## Windows Native 本番セットアップ

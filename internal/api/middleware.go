@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"otokuman/internal/config"
 )
 
 const (
@@ -99,11 +101,15 @@ func (s *Server) buildAllowedOrigins() map[string]struct{} {
 			allowed[u.Scheme+"://"+u.Host] = struct{}{}
 		}
 	}
-	// Allow local loopback origin when running in dev auth.mode=none or local direct access
 	if host, port, err := net.SplitHostPort(s.cfg.Server.Listen); err == nil {
-		allowed["http://"+net.JoinHostPort(host, port)] = struct{}{}
-		if host == "127.0.0.1" {
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			allowed["http://127.0.0.1:"+port] = struct{}{}
 			allowed["http://localhost:"+port] = struct{}{}
+		} else {
+			allowed["http://"+net.JoinHostPort(host, port)] = struct{}{}
+			if host == "127.0.0.1" {
+				allowed["http://localhost:"+port] = struct{}{}
+			}
 		}
 	}
 	return allowed
@@ -114,14 +120,14 @@ func (s *Server) isAllowedOrigin(origin string, r *http.Request) bool {
 	if _, ok := s.allowedOrigins[origin]; ok {
 		return true
 	}
-	// In dev mode (auth.mode == none), also allow exact match with request's Host on loopback (e.g. httptest random port)
+	// When auth.mode == none (local/LAN mode), allow exact same-origin requests via loopback or private LAN IP.
 	if s.cfg.Auth.Mode == "none" && r.Host != "" {
 		if origin == "http://"+r.Host || origin == "https://"+r.Host {
 			h := r.Host
 			if hostOnly, _, err := net.SplitHostPort(h); err == nil {
 				h = hostOnly
 			}
-			if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+			if config.IsLocalOrPrivateHost(h) {
 				return true
 			}
 		}

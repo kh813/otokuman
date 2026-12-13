@@ -283,7 +283,7 @@ func (p *webappProgram) runServer(ctx context.Context) error {
 		}()
 	}
 
-	// 7. Listen strictly on 127.0.0.1
+	// 7. Listen on configured address (default 0.0.0.0:8080 for local & LAN IP access)
 	ln, err := net.Listen("tcp", cfg.Server.Listen)
 	if err != nil {
 		return fmt.Errorf("待ち受けポート (%s) を開けませんでした: %w", cfg.Server.Listen, err)
@@ -295,10 +295,11 @@ func (p *webappProgram) runServer(ctx context.Context) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	localURL := "http://" + cfg.Server.Listen + "/"
+	localURL, lanURLs := buildDisplayURLs(cfg.Server.Listen)
 	logger.Info("server", "otokuman サーバを起動しました", map[string]any{
 		"listen":     cfg.Server.Listen,
 		"local_url":  localURL,
+		"lan_urls":   lanURLs,
 		"public_url": cfg.Server.PublicURL,
 		"version":    version.Version,
 		"auth_mode":  cfg.Auth.Mode,
@@ -306,6 +307,9 @@ func (p *webappProgram) runServer(ctx context.Context) error {
 	})
 	fmt.Printf("otokuman %s が起動しました\n", version.Version)
 	fmt.Printf("  ローカル URL: %s\n", localURL)
+	for _, u := range lanURLs {
+		fmt.Printf("  LAN URL:      %s\n", u)
+	}
 	if cfg.Server.PublicURL != "" && cfg.Server.PublicURL != "https://vouchers.example.com" {
 		fmt.Printf("  公開 URL:     %s\n", cfg.Server.PublicURL)
 	}
@@ -484,6 +488,31 @@ func runServiceControl(action string, args []string) int {
 	}
 	fmt.Printf("サービス (%s) の %s が完了しました。\n", webappServiceName, action)
 	return 0
+}
+
+func buildDisplayURLs(listen string) (localURL string, lanURLs []string) {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "http://" + listen + "/", nil
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		localURL = "http://127.0.0.1:" + port + "/"
+		if addrs, err := net.InterfaceAddrs(); err == nil {
+			for _, a := range addrs {
+				ipNet, ok := a.(*net.IPNet)
+				if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() {
+					continue
+				}
+				ip4 := ipNet.IP.To4()
+				if ip4 == nil || (!ip4.IsPrivate() && !ip4.IsLinkLocalUnicast()) {
+					continue
+				}
+				lanURLs = append(lanURLs, fmt.Sprintf("http://%s:%s/", ip4.String(), port))
+			}
+		}
+		return localURL, lanURLs
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/", nil
 }
 
 func printUsage() {

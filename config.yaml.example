@@ -3,19 +3,20 @@
 # ※ Webhook URL やトークンなどの秘密情報はこのファイルに書かず、環境変数で設定してください。
 
 server:
-  # セキュリティ要件により 127.0.0.1 / ::1 / localhost のみ許可
-  listen: "127.0.0.1:8080"
-  # 通知本文のリンクや CSRF Origin 検証に使用
-  public_url: "https://vouchers.example.com"
+  # 既定は 0.0.0.0:8080（自PCおよび同一 LAN 内の IP からアクセス可能）
+  # Cloudflare Tunnel のみ経由させる場合は "127.0.0.1:8080" に絞ってください
+  listen: "0.0.0.0:8080"
+  # 通知本文のリンクや外部公開時の CSRF Origin 検証に使用（ローカル IP 運用時は空で可）
+  public_url: ""
   # 空ならバイナリ埋め込み静的ファイルを使用（開発時のみ外部ディレクトリを指定）
   static_dir: ""
 
 auth:
-  # cf_access (本番必須) | none (開発専用: 127.0.0.1 かつ --dev-no-auth 指定時のみ起動可)
-  mode: cf_access
-  # Cloudflare Access のチームドメイン
+  # none (既定: ローカル / LAN 内 IP アクセス向け・Cloudflare 認証無効)
+  # cf_access (外部公開時: Cloudflare Access JWT 検証を有効化)
+  mode: none
+  # 以下は mode: cf_access を有効化した場合のみ使用
   team_domain: "yourteam.cloudflareaccess.com"
-  # Cloudflare Access アプリケーションの AUD タグ
   audience: ""
   # 許可するメールアドレス一覧（空配列なら Access 側の判定のみ）
   allowed_emails: []

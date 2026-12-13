@@ -272,3 +272,33 @@ func TestFullAPILifecycle(t *testing.T) {
 		t.Fatalf("list after delete = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestLANIPAccessWithDefaultAuthNoneAndCSRF(t *testing.T) {
+	srv, _, _ := setupTestServer(t, "none")
+
+	// Same-origin POST via private LAN IP succeeds
+	req := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:8080/api/vouchers",
+		strings.NewReader(`{"issuer":"LAN社","title":"食事券","kind":"amount","initial_amount":1000,"unit":"円"}`))
+	req.Host = "192.168.1.50:8080"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://192.168.1.50:8080")
+	req.Header.Set(HeaderRequestedWith, "otokuman")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("LAN IP POST = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	// Cross-origin POST from external site is still rejected (403)
+	reqEvil := httptest.NewRequest(http.MethodPost, "http://192.168.1.50:8080/api/vouchers",
+		strings.NewReader(`{"issuer":"Evil","title":"X","kind":"amount","initial_amount":100,"unit":"円"}`))
+	reqEvil.Host = "192.168.1.50:8080"
+	reqEvil.Header.Set("Content-Type", "application/json")
+	reqEvil.Header.Set("Origin", "https://evil.example.net")
+	reqEvil.Header.Set(HeaderRequestedWith, "otokuman")
+	recEvil := httptest.NewRecorder()
+	srv.ServeHTTP(recEvil, reqEvil)
+	if recEvil.Code != http.StatusForbidden {
+		t.Fatalf("evil origin POST = %d, want 403", recEvil.Code)
+	}
+}

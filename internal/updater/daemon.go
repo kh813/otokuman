@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -138,7 +139,13 @@ func NewDaemon(
 
 func (d *Daemon) defaultHealthCheck(ctx context.Context) error {
 	c := &http.Client{Timeout: 3 * time.Second}
-	url := "http://" + d.cfg.Server.Listen + "/healthz"
+	target := d.cfg.Server.Listen
+	if host, port, err := net.SplitHostPort(target); err == nil {
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			target = net.JoinHostPort("127.0.0.1", port)
+		}
+	}
+	url := "http://" + target + "/healthz"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err

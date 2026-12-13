@@ -18,12 +18,12 @@ func TestLoadOrInitAndPreserveExisting(t *testing.T) {
 	if !created {
 		t.Fatal("expected created=true on first call")
 	}
-	if cfg.Server.Listen != "127.0.0.1:8080" || cfg.Timezone != "Asia/Tokyo" {
+	if cfg.Server.Listen != "0.0.0.0:8080" || cfg.Auth.Mode != "none" || cfg.Timezone != "Asia/Tokyo" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 
 	// Customize config file and ensure second LoadOrInit does NOT overwrite it
-	custom := strings.ReplaceAll(string(mustRead(t, cfgPath)), "127.0.0.1:8080", "127.0.0.1:9090")
+	custom := strings.ReplaceAll(string(mustRead(t, cfgPath)), "0.0.0.0:8080", "127.0.0.1:9090")
 	if err := os.WriteFile(cfgPath, []byte(custom), 0o600); err != nil {
 		t.Fatalf("write custom failed: %v", err)
 	}
@@ -41,11 +41,21 @@ func TestLoadOrInitAndPreserveExisting(t *testing.T) {
 }
 
 func TestConfigValidationGuards(t *testing.T) {
-	t.Run("reject non-loopback listen", func(t *testing.T) {
+	t.Run("reject public internet IP listen", func(t *testing.T) {
 		c := Default()
-		c.Server.Listen = "0.0.0.0:8080"
+		c.Server.Listen = "8.8.8.8:8080"
 		if err := c.Validate(ValidateOptions{}); err == nil {
-			t.Fatal("expected error for 0.0.0.0 listen")
+			t.Fatal("expected error for public IP listen")
+		}
+	})
+
+	t.Run("allow 0.0.0.0 and private LAN IP listen", func(t *testing.T) {
+		for _, addr := range []string{"0.0.0.0:8080", "127.0.0.1:8080", "192.168.1.50:8080", "10.0.0.5:8080"} {
+			c := Default()
+			c.Server.Listen = addr
+			if err := c.Validate(ValidateOptions{RequireServeAuth: true}); err != nil {
+				t.Errorf("expected listen %q to succeed with default auth.mode=none, got: %v", addr, err)
+			}
 		}
 	})
 
@@ -57,14 +67,16 @@ func TestConfigValidationGuards(t *testing.T) {
 		}
 	})
 
-	t.Run("reject auth.mode none without dev flag on serve", func(t *testing.T) {
+	t.Run("cf_access requires team_domain and audience on serve", func(t *testing.T) {
 		c := Default()
-		c.Auth.Mode = "none"
-		if err := c.Validate(ValidateOptions{RequireServeAuth: true, AllowNoAuth: false}); err == nil {
-			t.Fatal("expected error for auth.mode=none without AllowNoAuth")
+		c.Auth.Mode = "cf_access"
+		if err := c.Validate(ValidateOptions{RequireServeAuth: true}); err == nil {
+			t.Fatal("expected error for cf_access without configured team_domain/audience")
 		}
-		if err := c.Validate(ValidateOptions{RequireServeAuth: true, AllowNoAuth: true}); err != nil {
-			t.Fatalf("expected auth.mode=none with AllowNoAuth on loopback to succeed, got: %v", err)
+		c.Auth.TeamDomain = "myteam.cloudflareaccess.com"
+		c.Auth.Audience = "aud-123"
+		if err := c.Validate(ValidateOptions{RequireServeAuth: true}); err != nil {
+			t.Fatalf("expected valid cf_access config to succeed, got: %v", err)
 		}
 	})
 
@@ -110,7 +122,7 @@ func TestConfigExampleFileIsValid(t *testing.T) {
 	if created {
 		t.Fatal("expected config.yaml.example to already exist")
 	}
-	if cfg.Server.Listen != "127.0.0.1:8080" || cfg.Timezone != "Asia/Tokyo" {
+	if cfg.Server.Listen != "0.0.0.0:8080" || cfg.Auth.Mode != "none" || cfg.Timezone != "Asia/Tokyo" {
 		t.Fatalf("unexpected values in config.yaml.example: %+v", cfg)
 	}
 }
