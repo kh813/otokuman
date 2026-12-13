@@ -48,7 +48,7 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		"qwen2.5vl:7b",
 		"qwen2.5vl:3b",
 		"Get-FileHash",
-		"if ($KeepData -and $PurgeData)",
+		"if ($result.KeepData -and $result.PurgeData)",
 		"Test-IsAdmin",
 		"Test-SafePathForPurge",
 		"OLLAMA_HOST",

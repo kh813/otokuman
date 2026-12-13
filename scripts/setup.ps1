@@ -46,6 +46,7 @@ param(
     [string]$ServiceAccount = "NT AUTHORITY\LocalService",
     [string]$OllamaModelsDir = "$env:ProgramData\otokuman-ollama-models",
     [string]$BinarySourceDir = "",
+    [Alias('-skip-ollama', 'skip-ollama')]
     [switch]$SkipOllama,
     [switch]$ForcePurgeConfirm,
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -55,7 +56,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.20"
+$ScriptVersion = "v0.0.21"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -90,64 +91,107 @@ function Show-SetupUsage {
 
 function Fail-InvalidOption {
     param([string]$Reason)
-    Write-Host "【エラー】$Reason" -ForegroundColor Red
+    $loc = if ($PSCommandPath) { " @ $PSCommandPath" } else { "" }
+    Write-Host "【エラー】(setup.ps1 $ScriptVersion$loc) $Reason" -ForegroundColor Red
     Show-SetupUsage
     exit 2
 }
 
-# Normalize recognized subcommand-style positional tokens (e.g. `setup.ps1 uninstall`, `setup.ps1 restart`)
-# while strictly rejecting ANY unknown options, typos, or extra positional arguments.
+# Normalize recognized subcommand-style and GNU-style (--...) tokens while strictly
+# rejecting ANY unknown options, typos, or extra positional arguments.
 function Resolve-SetupArguments {
     param([string[]]$RemainingArgs)
 
     $result = [PSCustomObject]@{
         Uninstall     = [bool]$Uninstall
+        KeepData      = [bool]$KeepData
+        PurgeData     = [bool]$PurgeData
         Upgrade       = [bool]$Upgrade
         ForceUpgrade  = [bool]$ForceUpgrade
+        ResetConfig   = [bool]$ResetConfig
         SetupOcr      = [bool]$SetupOcr
         SetupRapidOcr = [bool]$SetupRapidOcr
+        SkipOllama    = [bool]$SkipOllama
         Restart       = [bool]$Restart
         Start         = [bool]$Start
         Stop          = [bool]$Stop
         Status        = [bool]$Status
         Help          = [bool]$Help
         Version       = [bool]$Version
+        OcrModel      = "$OcrModel"
+        TargetVersion = "$TargetVersion"
         Error         = ""
     }
 
     if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
-        if ($RemainingArgs.Count -gt 1) {
-            $result.Error = "無効なオプションまたは余分な引数が指定されました: " + ($RemainingArgs -join " ")
-            return $result
-        }
-        $tok = ($RemainingArgs[0]).Trim().ToLowerInvariant()
-        switch ($tok) {
-            "uninstall"       { $result.Uninstall = $true }
-            "--uninstall"     { $result.Uninstall = $true }
-            "upgrade"         { $result.Upgrade = $true }
-            "--upgrade"       { $result.Upgrade = $true }
-            "force-upgrade"   { $result.ForceUpgrade = $true }
-            "--force-upgrade" { $result.ForceUpgrade = $true }
-            "restart"         { $result.Restart = $true }
-            "--restart"       { $result.Restart = $true }
-            "start"           { $result.Start = $true }
-            "--start"         { $result.Start = $true }
-            "stop"            { $result.Stop = $true }
-            "--stop"          { $result.Stop = $true }
-            "status"          { $result.Status = $true }
-            "--status"        { $result.Status = $true }
-            "setup-ocr"        { $result.SetupOcr = $true }
-            "--setup-ocr"      { $result.SetupOcr = $true }
-            "setup-rapidocr"   { $result.SetupRapidOcr = $true }
-            "--setup-rapidocr" { $result.SetupRapidOcr = $true }
-            "help"            { $result.Help = $true }
-            "--help"          { $result.Help = $true }
-            "version"         { $result.Version = $true }
-            "--version"       { $result.Version = $true }
-            default {
-                $result.Error = "無効なオプションまたは不明な引数が指定されました: " + ($RemainingArgs -join " ")
-                return $result
+        $i = 0
+        while ($i -lt $RemainingArgs.Count) {
+            $rawTok = "$($RemainingArgs[$i])".Trim()
+            $tok = $rawTok.ToLowerInvariant()
+            switch ($tok) {
+                "uninstall"       { $result.Uninstall = $true }
+                "--uninstall"     { $result.Uninstall = $true }
+                "-uninstall"      { $result.Uninstall = $true }
+                "--keep-data"     { $result.KeepData = $true }
+                "-keep-data"      { $result.KeepData = $true }
+                "--purge-data"    { $result.PurgeData = $true }
+                "-purge-data"     { $result.PurgeData = $true }
+                "upgrade"         { $result.Upgrade = $true }
+                "--upgrade"       { $result.Upgrade = $true }
+                "-upgrade"        { $result.Upgrade = $true }
+                "force-upgrade"   { $result.ForceUpgrade = $true }
+                "--force-upgrade" { $result.ForceUpgrade = $true }
+                "-force-upgrade"  { $result.ForceUpgrade = $true }
+                "--reset-config"  { $result.ResetConfig = $true }
+                "-reset-config"   { $result.ResetConfig = $true }
+                "restart"         { $result.Restart = $true }
+                "--restart"       { $result.Restart = $true }
+                "-restart"        { $result.Restart = $true }
+                "start"           { $result.Start = $true }
+                "--start"         { $result.Start = $true }
+                "-start"          { $result.Start = $true }
+                "stop"            { $result.Stop = $true }
+                "--stop"          { $result.Stop = $true }
+                "-stop"           { $result.Stop = $true }
+                "status"          { $result.Status = $true }
+                "--status"        { $result.Status = $true }
+                "-status"         { $result.Status = $true }
+                "setup-ocr"        { $result.SetupOcr = $true }
+                "--setup-ocr"      { $result.SetupOcr = $true }
+                "-setup-ocr"       { $result.SetupOcr = $true }
+                "setup-rapidocr"   { $result.SetupRapidOcr = $true }
+                "--setup-rapidocr" { $result.SetupRapidOcr = $true }
+                "-setup-rapidocr"  { $result.SetupRapidOcr = $true }
+                "--skip-ollama"    { $result.SkipOllama = $true }
+                "-skip-ollama"     { $result.SkipOllama = $true }
+                "help"            { $result.Help = $true }
+                "--help"          { $result.Help = $true }
+                "-help"           { $result.Help = $true }
+                "version"         { $result.Version = $true }
+                "--version"       { $result.Version = $true }
+                "-version"        { $result.Version = $true }
+                "--ocr-model" {
+                    if ($i + 1 -ge $RemainingArgs.Count) {
+                        $result.Error = "--ocr-model の後にモデル名を指定してください。"
+                        return $result
+                    }
+                    $i++
+                    $result.OcrModel = "$($RemainingArgs[$i])".Trim()
+                }
+                "--target-version" {
+                    if ($i + 1 -ge $RemainingArgs.Count) {
+                        $result.Error = "--target-version の後にバージョンタグを指定してください。"
+                        return $result
+                    }
+                    $i++
+                    $result.TargetVersion = "$($RemainingArgs[$i])".Trim()
+                }
+                default {
+                    $result.Error = "無効なオプションまたは不明な引数が指定されました: $rawTok"
+                    return $result
+                }
             }
+            $i++
         }
     }
 
@@ -161,15 +205,15 @@ function Resolve-SetupArguments {
         $result.Error = "-Restart / -Start / -Stop / -Status はいずれか 1 つだけ指定してください。"
         return $result
     }
-    if ($KeepData -and $PurgeData) {
+    if ($result.KeepData -and $result.PurgeData) {
         $result.Error = "-KeepData と -PurgeData は同時に指定できません。"
         return $result
     }
-    if ($PurgeData -and (-not $result.Uninstall)) {
+    if ($result.PurgeData -and (-not $result.Uninstall)) {
         $result.Error = "-PurgeData は -Uninstall と併用してください。"
         return $result
     }
-    if ($KeepData -and (-not $result.Uninstall)) {
+    if ($result.KeepData -and (-not $result.Uninstall)) {
         $result.Error = "-KeepData は -Uninstall と併用してください。"
         return $result
     }
@@ -185,7 +229,7 @@ function Resolve-SetupArguments {
         $result.Error = "-Stop / -Status と -Upgrade / -ForceUpgrade は同時に指定できません。"
         return $result
     }
-    if (($result.Stop -or $result.Status) -and ($result.SetupOcr -or $result.SetupRapidOcr -or $OcrModel)) {
+    if (($result.Stop -or $result.Status) -and ($result.SetupOcr -or $result.SetupRapidOcr -or $result.OcrModel)) {
         $result.Error = "-Stop / -Status と -SetupOcr / -SetupRapidOcr / -OcrModel は同時に指定できません。"
         return $result
     }
@@ -193,23 +237,23 @@ function Resolve-SetupArguments {
         $result.Error = "-SetupRapidOcr と -SetupOcr は同時に指定できません（どちらか一方を選んでください）。"
         return $result
     }
-    if (($result.Stop -or $result.Status) -and $ResetConfig) {
+    if (($result.Stop -or $result.Status) -and $result.ResetConfig) {
         $result.Error = "-Stop / -Status と -ResetConfig は同時に指定できません。"
         return $result
     }
-    if ($ResetConfig -and $result.Uninstall) {
+    if ($result.ResetConfig -and $result.Uninstall) {
         $result.Error = "-ResetConfig と -Uninstall は同時に指定できません。"
         return $result
     }
-    if (($result.SetupOcr -or $result.SetupRapidOcr -or $OcrModel) -and $result.Uninstall) {
+    if (($result.SetupOcr -or $result.SetupRapidOcr -or $result.OcrModel) -and $result.Uninstall) {
         $result.Error = "-SetupOcr / -SetupRapidOcr / -OcrModel と -Uninstall は同時に指定できません。"
         return $result
     }
-    if ($SkipOllama -and ($result.SetupOcr -or $OcrModel)) {
+    if ($result.SkipOllama -and ($result.SetupOcr -or $result.OcrModel)) {
         $result.Error = "-SkipOllama と -SetupOcr / -OcrModel は同時に指定できません。"
         return $result
     }
-    if ($TargetVersion -and (-not $isAnyUpgrade)) {
+    if ($result.TargetVersion -and (-not $isAnyUpgrade)) {
         $result.Error = "-TargetVersion は -Upgrade または -ForceUpgrade と併用してください。"
         return $result
     }
@@ -1215,13 +1259,21 @@ function Invoke-RapidOcrSetup {
     }
 
     Write-SetupLog "INFO" "rapidocr-onnxruntime をインストールします（初回のみ数十秒かかります）..."
+    $prevPipEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     & $venvPy -m pip install --no-cache-dir --upgrade rapidocr-onnxruntime
-    if ($LASTEXITCODE -ne 0) {
-        throw "rapidocr-onnxruntime のインストールに失敗しました (exit code: $LASTEXITCODE)。"
+    $pipExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPipEAP
+    if ($pipExit -ne 0) {
+        throw "rapidocr-onnxruntime のインストールに失敗しました (exit code: $pipExit)。"
     }
 
+    $prevChkEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     $chk = (& $venvPy -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; print('RAPIDOCR_OK')" 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $chk -notmatch 'RAPIDOCR_OK') {
+    $chkExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevChkEAP
+    if ($chkExit -ne 0 -or $chk -notmatch 'RAPIDOCR_OK') {
         throw "rapidocr-onnxruntime の動作確認に失敗しました: $chk"
     }
     Write-SetupLog "INFO" "rapidocr-onnxruntime 動作確認 OK"
@@ -1318,16 +1370,22 @@ if ($resolved.Error) {
 }
 
 $Uninstall     = $resolved.Uninstall
+$KeepData      = $resolved.KeepData
+$PurgeData     = $resolved.PurgeData
 $Upgrade       = $resolved.Upgrade
 $ForceUpgrade  = $resolved.ForceUpgrade
+$ResetConfig   = $resolved.ResetConfig
 $SetupOcr      = $resolved.SetupOcr
 $SetupRapidOcr = $resolved.SetupRapidOcr
-$Restart      = $resolved.Restart
-$Start        = $resolved.Start
-$Stop         = $resolved.Stop
-$Status       = $resolved.Status
-$Help         = $resolved.Help
-$Version      = $resolved.Version
+$SkipOllama    = $resolved.SkipOllama
+$Restart       = $resolved.Restart
+$Start         = $resolved.Start
+$Stop          = $resolved.Stop
+$Status        = $resolved.Status
+$Help          = $resolved.Help
+$Version       = $resolved.Version
+$OcrModel      = $resolved.OcrModel
+$TargetVersion = $resolved.TargetVersion
 
 # Read-only informational commands (no administrator privilege required)
 if ($Help) {

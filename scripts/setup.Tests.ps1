@@ -65,6 +65,28 @@ function Invoke-SetupCLI {
     }
 }
 
+function Invoke-SetupCommand {
+    param([string]$CommandTail)
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        $PSNativeCommandUseErrorActionPreference = $false
+    }
+    $psExe = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { "powershell.exe" } else { "pwsh" }
+    $fullCmd = "& '$SetupScriptPath' $CommandTail"
+    $rawOut = & $psExe -NoProfile -ExecutionPolicy Bypass -Command $fullCmd 2>&1
+    $exitCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEAP
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        $PSNativeCommandUseErrorActionPreference = $true
+    }
+    $text = (@($rawOut) | ForEach-Object { "$_" }) -join "`n"
+    return [PSCustomObject]@{
+        ExitCode = $exitCode
+        Output   = $text
+    }
+}
+
 Write-Host "============================================================"
 Write-Host "setup.ps1 自動テストスイートを開始します"
 Write-Host "対象: $SetupScriptPath"
@@ -206,6 +228,34 @@ try {
         Assert-Equal 0 $resHybrid.ExitCode "setup.ps1 --setup-rapidocr -OcrModel qwen2.5:3b -WhatIf が許可されること"
         $resRapidOnly = Invoke-SetupCLI -ArgList @("--setup-rapidocr", "-SkipOllama", "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
         Assert-Equal 0 $resRapidOnly.ExitCode "setup.ps1 --setup-rapidocr -SkipOllama -WhatIf が許可されること"
+    }
+
+    # ------------------------------------------------------------------
+    # 4b. 対話 PowerShell (-Command) 呼び出し実機テスト (ユーザーがプロンプトで直接打つ形式!)
+    # ------------------------------------------------------------------
+    Write-Host "`n[4b] 対話 PowerShell (-Command) パーサー実機テスト"
+    $cmdStatus = Invoke-SetupCommand "--status -InstallDir '$tmpInstall' -DataDir '$tmpData'"
+    Assert-Equal 0 $cmdStatus.ExitCode "対話PS: setup.ps1 --status が exit 0 で成功すること (out=$($cmdStatus.Output))"
+    $cmdVer = Invoke-SetupCommand "--version -InstallDir '$tmpInstall' -DataDir '$tmpData'"
+    Assert-Equal 0 $cmdVer.ExitCode "対話PS: setup.ps1 --version が exit 0 で成功すること"
+    $cmdHelp = Invoke-SetupCommand "--help"
+    Assert-Equal 0 $cmdHelp.ExitCode "対話PS: setup.ps1 --help が exit 0 で成功すること"
+    $cmdBad = Invoke-SetupCommand "--unknown-flag-xyz"
+    Assert-True ($cmdBad.ExitCode -ne 0) "対話PS: setup.ps1 --unknown-flag-xyz が拒否されること (exit=$($cmdBad.ExitCode))"
+    if ($isAdminNow) {
+        $cmdRapid = Invoke-SetupCommand "--setup-rapidocr -WhatIf -InstallDir '$tmpInstall' -DataDir '$tmpData'"
+        Assert-Equal 0 $cmdRapid.ExitCode "対話PS: setup.ps1 --setup-rapidocr -WhatIf が exit 0 で成功すること (out=$($cmdRapid.Output))"
+        Assert-True ($cmdRapid.Output -match "rapidocr-onnxruntime") "対話PS: --setup-rapidocr が RapidOCR 処理に入ること"
+
+        $cmdRapidSkip = Invoke-SetupCommand "--setup-rapidocr --skip-ollama -WhatIf -InstallDir '$tmpInstall' -DataDir '$tmpData'"
+        Assert-Equal 0 $cmdRapidSkip.ExitCode "対話PS: setup.ps1 --setup-rapidocr --skip-ollama -WhatIf が exit 0 で成功すること (out=$($cmdRapidSkip.Output))"
+
+        $cmdForceReset = Invoke-SetupCommand "--force-upgrade --reset-config -WhatIf -InstallDir '$emptyInstall' -DataDir '$tmpData'"
+        Assert-Equal 0 $cmdForceReset.ExitCode "対話PS: setup.ps1 --force-upgrade --reset-config -WhatIf が exit 0 で成功すること (out=$($cmdForceReset.Output))"
+
+        $cmdUn = Invoke-SetupCommand "--uninstall -WhatIf -InstallDir '$tmpInstall' -DataDir '$tmpData'"
+        Assert-Equal 0 $cmdUn.ExitCode "対話PS: setup.ps1 --uninstall -WhatIf が exit 0 で成功すること (out=$($cmdUn.Output))"
+        Assert-True ($cmdUn.Output -notmatch "otokuman アクセス URL") "対話PS: --uninstall でアクセス URL が出ないこと"
     }
 
     # ------------------------------------------------------------------

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.0.21 (2026-12-13)
+
+- `scripts/setup.ps1` の引数解析を対話 PowerShell 5.1 プロンプトおよび複数の GNU 風 `--...` オプション併用（例: `--setup-rapidocr --skip-ollama`, `--force-upgrade --reset-config`）へ完全対応し、エラーメッセージに実行中 `setup.ps1` のバージョンとパスを表示するよう改善
+- `pip install` / `python` 実行時に PowerShell 5.1 の stderr 警告で誤停止しないよう修正
+- `scripts/setup.Tests.ps1` に実際の対話 PowerShell 呼び出し (`powershell.exe -Command`) の実機テストを追加
+
 ## v0.0.20 (2026-12-13)
 
 - **RapidOCR（Python 高速文字起こし）＋ Ollama 軽量テキスト LLM（項目分析）ハイブリッド構成**を実装:
