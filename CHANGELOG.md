@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.0.16 (2026-12-13)
+
+- `scripts/setup.ps1` で `--upgrade` (`-Upgrade`) と `--force-upgrade` (`-ForceUpgrade`) の挙動を明確に分離:
+  - `--upgrade`: 正常導入済み環境向けに、サービスを一時停止→最新版バイナリへ入れ替え→サービス再起動（すでに最新版稼働中ならスキップ、破損・未登録時は `--force-upgrade` を案内）
+  - `--force-upgrade`: バイナリ破損・欠損・サービス未起動・未登録・異常状態でも、ディレクトリ/ACL 修復・強制バイナリ置換・Windows サービス強制再登録 (`-ForceReRegister`) を行って確実に起動
+- `--upgrade`, `--force-upgrade`, `--uninstall`, `--stop`, `--status`, `--version`, `--help` のハイフン 2 つ形式の PowerShell 5.1 実実行テストを `scripts/setup.Tests.ps1` に追加
+
 ## v0.0.15 (2026-12-13)
 
 - `scripts/setup.ps1` のバグを徹底修正・リファクタリング:

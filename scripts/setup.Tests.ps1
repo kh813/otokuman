@@ -97,6 +97,9 @@ $invalidCases = @(
     @{ Name = "矛盾: -Restart -Status"; Args = @("-Restart", "-Status") },
     @{ Name = "矛盾: -Restart -Uninstall"; Args = @("-Restart", "-Uninstall") },
     @{ Name = "矛盾: -ForceUpgrade -Uninstall"; Args = @("-ForceUpgrade", "-Uninstall") },
+    @{ Name = "矛盾: -Upgrade -ForceUpgrade"; Args = @("-Upgrade", "-ForceUpgrade") },
+    @{ Name = "矛盾: --upgrade --force-upgrade"; Args = @("--upgrade", "--force-upgrade") },
+    @{ Name = "矛盾: -Upgrade -Uninstall"; Args = @("-Upgrade", "-Uninstall") },
     @{ Name = "矛盾: -KeepData -PurgeData"; Args = @("-KeepData", "-PurgeData") },
     @{ Name = "矛盾: -PurgeData 単独"; Args = @("-PurgeData") },
     @{ Name = "矛盾: -KeepData 単独"; Args = @("-KeepData") },
@@ -124,7 +127,7 @@ New-Item -ItemType Directory -Path $tmpInstall -Force | Out-Null
 New-Item -ItemType Directory -Path $tmpData -Force | Out-Null
 
 try {
-    foreach ($helpArg in @("-Help", "help")) {
+    foreach ($helpArg in @("-Help", "--help", "help")) {
         $res = Invoke-SetupCLI -ArgList @($helpArg)
         Assert-Equal 0 $res.ExitCode "setup.ps1 $helpArg が exit 0 で終了すること"
         Assert-True ($res.Output -match "有効なオプション一覧") "setup.ps1 $helpArg がヘルプを表示すること"
@@ -134,7 +137,7 @@ try {
         Copy-Item -Path $BuiltWebappExe -Destination (Join-Path $tmpInstall "otokuman.exe") -Force
     }
 
-    foreach ($verArg in @("-Version", "version")) {
+    foreach ($verArg in @("-Version", "--version", "version")) {
         $res = Invoke-SetupCLI -ArgList @($verArg, "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
         Assert-Equal 0 $res.ExitCode "setup.ps1 $verArg が exit 0 で終了すること"
         Assert-True ($res.Output -match "setup\.ps1\s*:\s*v\d+\.\d+\.\d+") "setup.ps1 $verArg がスクリプトバージョンを表示すること"
@@ -143,18 +146,18 @@ try {
         }
     }
 
-    foreach ($stArg in @("-Status", "status")) {
+    foreach ($stArg in @("-Status", "--status", "status")) {
         $res = Invoke-SetupCLI -ArgList @($stArg, "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
         Assert-Equal 0 $res.ExitCode "setup.ps1 $stArg が exit 0 で終了すること"
         Assert-True ($res.Output -match "サービス・稼働状況") "setup.ps1 $stArg がステータスヘッダを表示すること"
     }
 
     # ------------------------------------------------------------------
-    # 4. -Uninstall / uninstall / -Stop (-WhatIf) 経路テスト
+    # 4. -Uninstall / --uninstall / uninstall / -Stop / --upgrade / --force-upgrade 経路テスト
     # ------------------------------------------------------------------
-    Write-Host "`n[4] アンインストール (-Uninstall / uninstall -WhatIf) および -Stop -WhatIf 経路テスト"
+    Write-Host "`n[4] アンインストール・停止・--upgrade vs --force-upgrade 挙動テスト"
     $isAdminNow = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    foreach ($unArg in @("-Uninstall", "uninstall")) {
+    foreach ($unArg in @("-Uninstall", "--uninstall", "uninstall")) {
         $res = Invoke-SetupCLI -ArgList @($unArg, "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
         if ($isAdminNow) {
             Assert-Equal 0 $res.ExitCode "setup.ps1 $unArg -WhatIf が exit 0 で終了すること"
@@ -170,10 +173,26 @@ try {
     }
 
     if ($isAdminNow) {
-        foreach ($stopArg in @("-Stop", "stop")) {
+        foreach ($stopArg in @("-Stop", "--stop", "stop")) {
             $res = Invoke-SetupCLI -ArgList @($stopArg, "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
             Assert-Equal 0 $res.ExitCode "setup.ps1 $stopArg -WhatIf が exit 0 で終了すること"
             Assert-True ($res.Output -notmatch "otokuman アクセス URL") "setup.ps1 $stopArg -WhatIf でアクセス URL が表示されないこと"
+        }
+
+        # Broken / uninstalled state: --upgrade MUST fail and guide to --force-upgrade
+        $emptyInstall = Join-Path $tmpRoot "empty-otokuman"
+        New-Item -ItemType Directory -Path $emptyInstall -Force | Out-Null
+        foreach ($upArg in @("-Upgrade", "--upgrade", "upgrade")) {
+            $res = Invoke-SetupCLI -ArgList @($upArg, "-WhatIf", "-InstallDir", $emptyInstall, "-DataDir", $tmpData)
+            Assert-True ($res.ExitCode -ne 0) "未導入状態で setup.ps1 $upArg が失敗して停止すること (exit=$($res.ExitCode))"
+            Assert-True ($res.Output -match "--force-upgrade") "未導入状態で setup.ps1 $upArg が --force-upgrade を案内すること"
+        }
+
+        # Broken / uninstalled / service-not-running state: --force-upgrade MUST proceed cleanly
+        foreach ($fupArg in @("-ForceUpgrade", "--force-upgrade", "force-upgrade")) {
+            $res = Invoke-SetupCLI -ArgList @($fupArg, "-WhatIf", "-InstallDir", $emptyInstall, "-DataDir", $tmpData)
+            Assert-Equal 0 $res.ExitCode "未導入・サービス未起動状態でも setup.ps1 $fupArg -WhatIf が正常に進行すること (out=$($res.Output))"
+            Assert-True ($res.Output -match "強制アップグレード") "setup.ps1 $fupArg -WhatIf が強制アップグレード経路に入ること"
         }
     }
 
@@ -190,7 +209,13 @@ try {
 
     $rUp = Resolve-SetupArguments -RemainingArgs @("upgrade")
     Assert-Equal "" $rUp.Error "Resolve-SetupArguments: 'upgrade' にエラーがないこと"
-    Assert-True $rUp.ForceUpgrade "Resolve-SetupArguments: 'upgrade' -> ForceUpgrade=$true"
+    Assert-True $rUp.Upgrade "Resolve-SetupArguments: 'upgrade' -> Upgrade=$true"
+    Assert-True (-not $rUp.ForceUpgrade) "Resolve-SetupArguments: 'upgrade' -> ForceUpgrade=$false"
+
+    $rFUp = Resolve-SetupArguments -RemainingArgs @("--force-upgrade")
+    Assert-Equal "" $rFUp.Error "Resolve-SetupArguments: '--force-upgrade' にエラーがないこと"
+    Assert-True $rFUp.ForceUpgrade "Resolve-SetupArguments: '--force-upgrade' -> ForceUpgrade=$true"
+    Assert-True (-not $rFUp.Upgrade) "Resolve-SetupArguments: '--force-upgrade' -> Upgrade=$false"
 
     $rRe = Resolve-SetupArguments -RemainingArgs @("restart")
     Assert-Equal "" $rRe.Error "Resolve-SetupArguments: 'restart' にエラーがないこと"

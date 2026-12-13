@@ -34,9 +34,12 @@ GitHub Releases から `otokuman-win-x64.zip` をダウンロードして展開�
 .\scripts\setup.ps1 -SetupOcr
 # モデルを手動指定する場合: .\scripts\setup.ps1 -SetupOcr -OcrModel qwen2.5vl:3b
 
-# GitHub Releases の最新版を強制取得・SHA-256 検証・selftest してバイナリを更新＋サービス自動再起動（データは保持）
-.\scripts\setup.ps1 -ForceUpgrade
-# OCR セットアップも同時に行う場合: .\scripts\setup.ps1 -ForceUpgrade -SetupOcr
+# 通常アップグレード（サービスを一時停止してバイナリを入替・再起動。データは保持）
+.\scripts\setup.ps1 --upgrade
+
+# 強制アップグレード＆復旧（バイナリ破損・サービス未起動/未登録/異常時でも強制置換・再登録して起動）
+.\scripts\setup.ps1 --force-upgrade
+# OCR セットアップも同時に行う場合: .\scripts\setup.ps1 --force-upgrade -SetupOcr
 
 # サービスの再起動 / 起動 / 停止 / 稼働状態・バージョン確認（ハイフンなしでも実行可能）
 .\scripts\setup.ps1 -Restart   # または .\scripts\setup.ps1 restart

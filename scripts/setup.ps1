@@ -17,7 +17,9 @@ param(
     [switch]$KeepData,
     [Alias('-purge-data', 'purge-data')]
     [switch]$PurgeData,
-    [Alias('-force-upgrade', 'force-upgrade', '-upgrade', 'upgrade')]
+    [Alias('-upgrade')]
+    [switch]$Upgrade,
+    [Alias('-force-upgrade', 'force-upgrade')]
     [switch]$ForceUpgrade,
     [Alias('-reset-config', 'reset-config')]
     [switch]$ResetConfig,
@@ -51,7 +53,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.15"
+$ScriptVersion = "v0.0.16"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -63,7 +65,8 @@ function Show-SetupUsage {
     Write-Host ""
     Write-Host "otokuman setup.ps1 ($ScriptVersion) 有効なオプション一覧:" -ForegroundColor Yellow
     Write-Host "  (オプションなし)        新規導入 / 修復（既存データは保持・完了後にサービス自動再起動）"
-    Write-Host "  -ForceUpgrade           GitHub Releases から最新版を取得・検証して更新＋サービス自動再起動 (別名: upgrade)"
+    Write-Host "  -Upgrade                サービスを一時停止して最新版バイナリへ入れ替え、サービスを再起動 (別名: --upgrade, upgrade)"
+    Write-Host "  -ForceUpgrade           バイナリ破損・サービス未起動/異常時でも強制的に置換・再登録して起動 (別名: --force-upgrade, force-upgrade)"
     Write-Host "  -Restart                otokuman / otokuman-updater サービスを再起動 (別名: restart)"
     Write-Host "  -Start                  otokuman / otokuman-updater サービスを起動 (別名: start)"
     Write-Host "  -Stop                   otokuman / otokuman-updater サービスおよび手動プロセスを停止 (別名: stop)"
@@ -96,6 +99,7 @@ function Resolve-SetupArguments {
 
     $result = [PSCustomObject]@{
         Uninstall    = [bool]$Uninstall
+        Upgrade      = [bool]$Upgrade
         ForceUpgrade = [bool]$ForceUpgrade
         SetupOcr     = [bool]$SetupOcr
         Restart      = [bool]$Restart
@@ -114,16 +118,26 @@ function Resolve-SetupArguments {
         }
         $tok = ($RemainingArgs[0]).Trim().ToLowerInvariant()
         switch ($tok) {
-            "uninstall"     { $result.Uninstall = $true }
-            "upgrade"       { $result.ForceUpgrade = $true }
-            "force-upgrade" { $result.ForceUpgrade = $true }
-            "restart"       { $result.Restart = $true }
-            "start"         { $result.Start = $true }
-            "stop"          { $result.Stop = $true }
-            "status"        { $result.Status = $true }
-            "setup-ocr"     { $result.SetupOcr = $true }
-            "help"          { $result.Help = $true }
-            "version"       { $result.Version = $true }
+            "uninstall"       { $result.Uninstall = $true }
+            "--uninstall"     { $result.Uninstall = $true }
+            "upgrade"         { $result.Upgrade = $true }
+            "--upgrade"       { $result.Upgrade = $true }
+            "force-upgrade"   { $result.ForceUpgrade = $true }
+            "--force-upgrade" { $result.ForceUpgrade = $true }
+            "restart"         { $result.Restart = $true }
+            "--restart"       { $result.Restart = $true }
+            "start"           { $result.Start = $true }
+            "--start"         { $result.Start = $true }
+            "stop"            { $result.Stop = $true }
+            "--stop"          { $result.Stop = $true }
+            "status"          { $result.Status = $true }
+            "--status"        { $result.Status = $true }
+            "setup-ocr"       { $result.SetupOcr = $true }
+            "--setup-ocr"     { $result.SetupOcr = $true }
+            "help"            { $result.Help = $true }
+            "--help"          { $result.Help = $true }
+            "version"         { $result.Version = $true }
+            "--version"       { $result.Version = $true }
             default {
                 $result.Error = "無効なオプションまたは不明な引数が指定されました: " + ($RemainingArgs -join " ")
                 return $result
@@ -131,6 +145,11 @@ function Resolve-SetupArguments {
         }
     }
 
+    $isAnyUpgrade = ($result.Upgrade -or $result.ForceUpgrade)
+    if ($result.Upgrade -and $result.ForceUpgrade) {
+        $result.Error = "-Upgrade と -ForceUpgrade は同時に指定できません。どちらか一方を指定してください。"
+        return $result
+    }
     $svcActionCount = @($result.Restart, $result.Start, $result.Stop, $result.Status | Where-Object { $_ }).Count
     if ($svcActionCount -gt 1) {
         $result.Error = "-Restart / -Start / -Stop / -Status はいずれか 1 つだけ指定してください。"
@@ -148,16 +167,16 @@ function Resolve-SetupArguments {
         $result.Error = "-KeepData は -Uninstall と併用してください。"
         return $result
     }
-    if ($result.ForceUpgrade -and $result.Uninstall) {
-        $result.Error = "-ForceUpgrade と -Uninstall は同時に指定できません。"
+    if ($isAnyUpgrade -and $result.Uninstall) {
+        $result.Error = "-Upgrade / -ForceUpgrade と -Uninstall は同時に指定できません。"
         return $result
     }
     if (($result.Restart -or $result.Start -or $result.Stop -or $result.Status) -and $result.Uninstall) {
         $result.Error = "サービス操作オプション (-Restart/-Start/-Stop/-Status) と -Uninstall は同時に指定できません。"
         return $result
     }
-    if (($result.Stop -or $result.Status) -and $result.ForceUpgrade) {
-        $result.Error = "-Stop / -Status と -ForceUpgrade は同時に指定できません。"
+    if (($result.Stop -or $result.Status) -and $isAnyUpgrade) {
+        $result.Error = "-Stop / -Status と -Upgrade / -ForceUpgrade は同時に指定できません。"
         return $result
     }
     if (($result.Stop -or $result.Status) -and ($result.SetupOcr -or $OcrModel)) {
@@ -180,8 +199,8 @@ function Resolve-SetupArguments {
         $result.Error = "-SkipOllama と -SetupOcr / -OcrModel は同時に指定できません。"
         return $result
     }
-    if ($TargetVersion -and (-not $result.ForceUpgrade)) {
-        $result.Error = "-TargetVersion は -ForceUpgrade と併用してください。"
+    if ($TargetVersion -and (-not $isAnyUpgrade)) {
+        $result.Error = "-TargetVersion は -Upgrade または -ForceUpgrade と併用してください。"
         return $result
     }
 
@@ -475,24 +494,30 @@ function Ensure-DataDirectoriesAndACLs {
 }
 
 function Ensure-ServicesRegistered {
+    param([switch]$ForceReRegister)
     $webappExe = Join-Path $InstallDir "otokuman.exe"
     $updaterExe = Join-Path $InstallDir "updater.exe"
 
-    # Webapp service: register if missing, OR re-register if pointing to a wrong executable path!
+    # Webapp service: register if missing, OR re-register if pointing to a wrong path or ForceReRegister is set
     if (Test-Path $webappExe) {
         $existingWeb = Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue
         $needRegisterWeb = (-not $existingWeb)
         if ($existingWeb) {
             $curPath = Get-ServiceBinaryPath -SvcName $WebappServiceName
-            if ($curPath -and (-not (Test-ServiceImagePathMatches -ServicePathName $curPath -ExpectedExePath $webappExe))) {
-                Write-SetupLog "WARN" "サービス ($WebappServiceName) の登録先パスが異なります ($curPath -> $webappExe)。再登録して修正します。"
-                if ($PSCmdlet.ShouldProcess($WebappServiceName, "誤った登録先パスのサービスを再登録")) {
+            $pathMismatch = ($curPath -and (-not (Test-ServiceImagePathMatches -ServicePathName $curPath -ExpectedExePath $webappExe)))
+            if ($ForceReRegister -or $pathMismatch) {
+                $reason = if ($pathMismatch) { "登録先パスが異なるため ($curPath -> $webappExe)" } else { "-ForceUpgrade によるサービス再構成のため" }
+                Write-SetupLog "INFO" "サービス ($WebappServiceName) を再登録します: $reason"
+                if ($PSCmdlet.ShouldProcess($WebappServiceName, "otokuman サービス再登録")) {
                     if ($existingWeb.Status -ne 'Stopped') {
                         Stop-Service -Name $WebappServiceName -Force -ErrorAction SilentlyContinue
                         try { $existingWeb.Refresh(); $existingWeb.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(15)) } catch {}
                     }
                     sc.exe delete $WebappServiceName | Out-Null
-                    Start-Sleep -Seconds 2
+                    for ($w = 0; $w -lt 10; $w++) {
+                        Start-Sleep -Milliseconds 500
+                        if (-not (Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue)) { break }
+                    }
                     $needRegisterWeb = $true
                 }
             }
@@ -508,21 +533,26 @@ function Ensure-ServicesRegistered {
         }
     }
 
-    # Updater service: register if missing, OR re-register if pointing to a wrong executable path!
+    # Updater service: register if missing, OR re-register if pointing to a wrong path or ForceReRegister is set
     if (Test-Path $updaterExe) {
         $existingUpd = Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue
         $needRegisterUpd = (-not $existingUpd)
         if ($existingUpd) {
             $curPath = Get-ServiceBinaryPath -SvcName $UpdaterServiceName
-            if ($curPath -and (-not (Test-ServiceImagePathMatches -ServicePathName $curPath -ExpectedExePath $updaterExe))) {
-                Write-SetupLog "WARN" "サービス ($UpdaterServiceName) の登録先パスが異なります ($curPath -> $updaterExe)。再登録して修正します。"
-                if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "誤った登録先パスの updater サービスを再登録")) {
+            $pathMismatch = ($curPath -and (-not (Test-ServiceImagePathMatches -ServicePathName $curPath -ExpectedExePath $updaterExe)))
+            if ($ForceReRegister -or $pathMismatch) {
+                $reason = if ($pathMismatch) { "登録先パスが異なるため ($curPath -> $updaterExe)" } else { "-ForceUpgrade によるサービス再構成のため" }
+                Write-SetupLog "INFO" "サービス ($UpdaterServiceName) を再登録します: $reason"
+                if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "updater サービス再登録")) {
                     if ($existingUpd.Status -ne 'Stopped') {
                         Stop-Service -Name $UpdaterServiceName -Force -ErrorAction SilentlyContinue
                         try { $existingUpd.Refresh(); $existingUpd.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(15)) } catch {}
                     }
                     sc.exe delete $UpdaterServiceName | Out-Null
-                    Start-Sleep -Seconds 2
+                    for ($w = 0; $w -lt 10; $w++) {
+                        Start-Sleep -Milliseconds 500
+                        if (-not (Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue)) { break }
+                    }
                     $needRegisterUpd = $true
                 }
             }
@@ -633,8 +663,8 @@ function Show-VersionSummary {
 }
 
 function Start-OtokumanServices {
-    param([string]$CfgPath, [string]$ExpectedVersion = "")
-    Ensure-ServicesRegistered
+    param([string]$CfgPath, [string]$ExpectedVersion = "", [switch]$ForceReRegister)
+    Ensure-ServicesRegistered -ForceReRegister:$ForceReRegister
 
     # Clear stray manually-started processes before starting Windows services
     foreach ($procName in @("otokuman", "updater")) {
@@ -679,9 +709,9 @@ function Start-OtokumanServices {
 }
 
 function Restart-OtokumanServices {
-    param([string]$CfgPath, [string]$ExpectedVersion = "")
+    param([string]$CfgPath, [string]$ExpectedVersion = "", [switch]$ForceReRegister)
     Stop-OtokumanRuntime -CfgPath $CfgPath
-    Start-OtokumanServices -CfgPath $CfgPath -ExpectedVersion $ExpectedVersion
+    Start-OtokumanServices -CfgPath $CfgPath -ExpectedVersion $ExpectedVersion -ForceReRegister:$ForceReRegister
 }
 
 function Show-OtokumanStatus {
@@ -1064,6 +1094,7 @@ if ($resolved.Error) {
 }
 
 $Uninstall    = $resolved.Uninstall
+$Upgrade      = $resolved.Upgrade
 $ForceUpgrade = $resolved.ForceUpgrade
 $SetupOcr     = $resolved.SetupOcr
 $Restart      = $resolved.Restart
@@ -1112,7 +1143,7 @@ if ($Stop) {
     exit 0
 }
 
-if (($Start -or $Restart) -and (-not $ForceUpgrade) -and (-not $SetupOcr) -and (-not $OcrModel)) {
+if (($Start -or $Restart) -and (-not $Upgrade) -and (-not $ForceUpgrade) -and (-not $SetupOcr) -and (-not $OcrModel)) {
     $cfgPath = Join-Path $DataDir "config.yaml"
     if ($ResetConfig) {
         Reset-ConfigFromExample -CfgPath $cfgPath
@@ -1135,9 +1166,35 @@ if (($Start -or $Restart) -and (-not $ForceUpgrade) -and (-not $SetupOcr) -and (
 }
 
 # ==============================================================================
-# FORCE UPGRADE MODE (Download latest GitHub Release, verify SHA-256 & selftest, swap binaries)
+# UPGRADE (--upgrade) / FORCE UPGRADE (--force-upgrade) MODE
+#   --upgrade       : サービスを一時停止 -> バイナリ入替 -> サービス再起動（正常導入済みが前提）
+#   --force-upgrade : バイナリ破損・サービス未起動/未登録/異常時でも強制置換・再登録して起動
 # ==============================================================================
-if ($ForceUpgrade) {
+if ($Upgrade -or $ForceUpgrade) {
+    $isForce = [bool]$ForceUpgrade
+    $modeLabel = if ($isForce) { "強制アップグレード (--force-upgrade)" } else { "通常アップグレード (--upgrade)" }
+    $cfgPath = Join-Path $DataDir "config.yaml"
+    $beforeVer = Get-InstalledOtokumanVersion
+
+    # For normal --upgrade, require an intact existing installation & registered service;
+    # if anything is broken or missing, stop clearly and guide user to --force-upgrade.
+    if (-not $isForce) {
+        $installedExe = Join-Path $InstallDir "otokuman.exe"
+        $existingSvc = Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue
+        if ((-not (Test-Path $installedExe)) -or ($beforeVer -eq "(未導入)") -or ($beforeVer -eq "(取得失敗)")) {
+            Write-Host "【エラー】導入済みバイナリが見つからないか破損しています ($installedExe / version=$beforeVer)。" -ForegroundColor Red
+            Write-Host "強制的にバイナリを置き換えて復旧起動するには以下を実行してください:" -ForegroundColor Yellow
+            Write-Host "  .\scripts\setup.ps1 --force-upgrade" -ForegroundColor Yellow
+            exit 1
+        }
+        if (-not $existingSvc) {
+            Write-Host "【エラー】Windows サービス ($WebappServiceName) が未登録です。" -ForegroundColor Red
+            Write-Host "サービス未登録／未起動の状態から強制アップグレード＆サービス登録・起動するには以下を実行してください:" -ForegroundColor Yellow
+            Write-Host "  .\scripts\setup.ps1 --force-upgrade" -ForegroundColor Yellow
+            exit 1
+        }
+    }
+
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $repo = "kh813/otokuman"
     $apiUrl = if ($TargetVersion) {
@@ -1146,7 +1203,7 @@ if ($ForceUpgrade) {
         "https://api.github.com/repos/$repo/releases/latest"
     }
 
-    Write-SetupLog "INFO" "GitHub Releases ($repo) から最新版を取得します (setup.ps1 $ScriptVersion)..."
+    Write-SetupLog "INFO" "$modeLabel を開始します (repo=$repo, setup.ps1=$ScriptVersion)..."
     $headers = @{ "User-Agent" = "otokuman-setup"; "Accept" = "application/vnd.github+json" }
     $rel = Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Get
     $tag = "$($rel.tag_name)".Trim()
@@ -1165,10 +1222,30 @@ if ($ForceUpgrade) {
         }
     }
 
-    $beforeVer = Get-InstalledOtokumanVersion
     Write-SetupLog "INFO" "対象リリース: $tag / 現在の導入バージョン: $beforeVer (既存 DB・設定・画像は保持します)"
+
+    # On normal --upgrade, if already running the exact same version, skip redundant download
+    if (-not $isForce -and ($beforeVer -eq $tag)) {
+        $portNow = Get-ConfiguredPort -CfgPath $cfgPath
+        $liveNow = ""
+        try {
+            $hzNow = Invoke-RestMethod -Uri "http://127.0.0.1:$portNow/healthz" -TimeoutSec 2
+            if ($hzNow -and $hzNow.version) { $liveNow = "$($hzNow.version)" }
+        } catch {}
+        if ($liveNow -eq $tag) {
+            Write-SetupLog "INFO" "すでに最新版 ($tag) が稼働中です。強制的に再適用・再登録する場合は '.\scripts\setup.ps1 --force-upgrade' を実行してください。"
+            [void](Show-VersionSummary -BeforeVersion $beforeVer -CfgPath $cfgPath -ExpectedVersion $tag)
+            Show-AccessURLs $cfgPath
+            exit 0
+        }
+    }
+
     if ($WhatIfPreference) {
-        Write-Host "WhatIf: $tag をダウンロード・SHA-256 検証・selftest 後、$InstallDir のバイナリを更新してサービスを再起動します。"
+        if ($isForce) {
+            Write-Host "WhatIf [強制アップグレード]: $tag を取得・検証後、サービス未起動/バイナリ異常時でも $InstallDir のバイナリを強制置換・サービス再登録して起動します。"
+        } else {
+            Write-Host "WhatIf [通常アップグレード]: $tag を取得・検証後、サービスを一時停止して $InstallDir のバイナリを入れ替え、サービスを再起動します。"
+        }
         exit 0
     }
 
@@ -1210,7 +1287,7 @@ if ($ForceUpgrade) {
         Ensure-DataDirectoriesAndACLs
 
         # Stop running services AND any stray manual otokuman/updater processes holding the port
-        $cfgPath = Join-Path $DataDir "config.yaml"
+        # (safe even when services are already stopped, broken, or not yet registered)
         Stop-OtokumanRuntime -CfgPath $cfgPath
 
         Copy-Item -Path $newWeb -Destination (Join-Path $InstallDir "otokuman.exe") -Force
@@ -1284,9 +1361,9 @@ if ($ForceUpgrade) {
         & $installedWeb version
         & $installedWeb check
 
-        # Ensure services point to INSTALL_DIR and restart them, verifying /healthz returns $tag
-        Write-SetupLog "INFO" "アップデート反映のためサービスを再起動します..."
-        Restart-OtokumanServices -CfgPath $cfgPath -ExpectedVersion $tag
+        # Restart services (on --force-upgrade, force-reregister services so broken/missing services recover cleanly)
+        Write-SetupLog "INFO" "アップデート反映のためサービスを起動・再起動します..."
+        Restart-OtokumanServices -CfgPath $cfgPath -ExpectedVersion $tag -ForceReRegister:$isForce
 
         $summary = Show-VersionSummary -BeforeVersion $beforeVer -CfgPath $cfgPath -ExpectedVersion $tag
         Show-AccessURLs $cfgPath
@@ -1297,7 +1374,7 @@ if ($ForceUpgrade) {
             exit 1
         }
 
-        Write-SetupLog "INFO" "強制アップグレード ($beforeVer -> $tag) とサービス再起動が完了しました。"
+        Write-SetupLog "INFO" "$modeLabel ($beforeVer -> $tag) とサービス起動が完了しました。"
     } finally {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
