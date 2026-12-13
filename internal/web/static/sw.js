@@ -2,7 +2,7 @@
 // セキュリティ要件 (仕様書第9章):
 // 静的アセットのみキャッシュし、API応答・券面画像・バーコード・個人情報を含むHTMLは絶対にキャッシュしない。
 
-const CACHE_NAME = 'otokuman-static-v3';
+const CACHE_NAME = 'otokuman-static-v4';
 const STATIC_ASSETS = [
   '/styles.css',
   '/app.js',

@@ -128,3 +128,31 @@ func TestPresentationBarcodeEndpointAndCSP(t *testing.T) {
 		t.Fatalf("generated barcode did not decode back to %q: %+v", *v.Code, decoded)
 	}
 }
+
+func TestMobileCameraAndPCPhotoUIInAppJS(t *testing.T) {
+	h, err := NewHandler("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /app.js = %d", rec.Code)
+	}
+	js := rec.Body.String()
+	required := []string{
+		"function isMobileCameraDevice()",
+		"/iPhone|iPad|iPod|Android/i",
+		`id="camera-input" accept="image/*" capture="environment"`,
+		"📷 カメラで撮影",
+		"🖼️ 写真を選択",
+		`id="photo-input" accept="image/*"`,
+		"URL.createObjectURL",
+		`id="btn-banner-ocr"`,
+	}
+	for _, tok := range required {
+		if !strings.Contains(js, tok) {
+			t.Errorf("/app.js missing required token: %q", tok)
+		}
+	}
+}

@@ -62,14 +62,51 @@
     return data;
   }
 
+  function isMobileCameraDevice() {
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod|Android/i.test(ua)) return true;
+    // iPadOS Safari reports MacIntel with multi-touch support
+    if (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1) return true;
+    return false;
+  }
+
   // Client-side Canvas JPEG conversion & long-edge resize (~1600px) per spec section 6.1
+  async function loadImageSource(file) {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(file);
+        return { source: bitmap, width: bitmap.width, height: bitmap.height, cleanup: () => bitmap.close() };
+      } catch (_) {
+        // Fallback to HTMLImageElement (helps iOS Safari with HEIC / direct camera captures)
+      }
+    }
+    const objUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = (err) => reject(err);
+        el.src = objUrl;
+      });
+      return {
+        source: img,
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        cleanup: () => URL.revokeObjectURL(objUrl)
+      };
+    } catch (err) {
+      URL.revokeObjectURL(objUrl);
+      throw err;
+    }
+  }
+
   async function convertAndResizeImage(file, maxPx = 1600) {
     const lowerName = (file.name || '').toLowerCase();
     const isHeic = file.type === 'image/heic' || file.type === 'image/heif' || lowerName.endsWith('.heic') || lowerName.endsWith('.heif');
     try {
-      const bitmap = await createImageBitmap(file);
-      let w = bitmap.width;
-      let h = bitmap.height;
+      const loaded = await loadImageSource(file);
+      let w = loaded.width;
+      let h = loaded.height;
       if (w > maxPx || h > maxPx) {
         if (w >= h) {
           h = Math.max(1, Math.round((h * maxPx) / w));
@@ -83,14 +120,14 @@
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
-      ctx.drawImage(bitmap, 0, 0, w, h);
-      bitmap.close();
+      ctx.drawImage(loaded.source, 0, 0, w, h);
+      loaded.cleanup();
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
       if (!blob) throw new Error('JPEG変換に失敗しました');
       return new File([blob], 'voucher.jpg', { type: 'image/jpeg' });
     } catch (e) {
       if (isHeic) {
-        throw new Error('お使いのブラウザで HEIC 画像を変換できませんでした。カメラ設定を JPEG にするか、JPEG 形式で選択してください。');
+        throw new Error('お使いのブラウザで HEIC 画像を変換できませんでした。iPhone の「設定 > カメラ > フォーマット > 互換性優先」にするか、JPEG 形式で選択してください。');
       }
       // Fallback: let server validate & resize JPEG/PNG/WebP directly
       return file;
@@ -142,7 +179,7 @@
       html.push('<div class="banner banner-danger"><span>アップデート処理中のため現在読み取り専用です。</span></div>');
     }
     if (state.meta && !state.meta.ocr_ready) {
-      html.push(`<div class="banner banner-info"><span>OCR は現在利用できません（${esc(state.meta.ocr_detail)}）。写真保存と手動入力は通常通り利用できます。</span></div>`);
+      html.push(`<div class="banner banner-info"><span>OCR は現在利用できません（${esc(state.meta.ocr_detail)}）。写真保存と手動入力は通常通り利用できます。</span><a href="#settings" id="btn-banner-ocr" class="btn btn-sm btn-secondary">OCR モデル設定</a></div>`);
     }
     if (state.meta && state.meta.has_failed_notifications) {
       html.push('<div class="banner banner-danger"><span>失敗した期限通知があります。</span><a href="#settings" class="btn btn-sm btn-secondary">設定で確認</a></div>');
@@ -156,6 +193,22 @@
       html.push(`<div class="banner banner-warn"><span>新しいバージョン (${esc(state.updateStatus.latest_version)}) が利用可能です。</span><a href="#settings" id="btn-banner-update" class="btn btn-sm btn-secondary">更新を確認</a></div>`);
     }
     el.innerHTML = html.join('');
+    const bannerOcrBtn = document.getElementById('btn-banner-ocr');
+    if (bannerOcrBtn) {
+      bannerOcrBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const scrollToOcr = () => {
+          const sec = document.getElementById('ocr-card');
+          if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
+        if (location.hash === '#settings') {
+          scrollToOcr();
+        } else {
+          location.hash = '#settings';
+          setTimeout(scrollToOcr, 250);
+        }
+      });
+    }
     const bannerUpdateBtn = document.getElementById('btn-banner-update');
     if (bannerUpdateBtn) {
       bannerUpdateBtn.addEventListener('click', (e) => {
@@ -353,20 +406,30 @@
       .concat(state.categories.map((c) => `<option value="${c.id}" ${existing && existing.category_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`))
       .join('');
 
+    const isMobile = isMobileCameraDevice();
     main.innerHTML = `
       <div class="card">
         <h2 style="margin-top:0;">${editId ? '優待券の編集' : '優待券・ポイントの新規登録'}</h2>
 
         ${!editId ? `
         <div class="card" style="background:#f9fafb;">
-          <label>券面の写真を撮影・選択（複数枚可・写真なしでも登録できます）</label>
-          <div class="form-row" style="margin-bottom:8px;">
+          <label>${isMobile ? '券面の写真をカメラ撮影・選択（複数枚可・写真なしでも登録できます）' : '券面の写真を選択（複数枚可・写真なしでも登録できます）'}</label>
+          <div class="photo-controls" style="margin-bottom:8px;">
             <select id="upload-role">
               <option value="front">表面</option>
               <option value="back">裏面</option>
               <option value="other">その他</option>
             </select>
-            <input type="file" id="photo-input" accept="image/*" capture="environment">
+            ${isMobile ? `
+            <div class="photo-action-group">
+              <label for="camera-input" class="btn btn-primary photo-action-btn">📷 カメラで撮影</label>
+              <input type="file" id="camera-input" accept="image/*" capture="environment" class="sr-only-input">
+              <label for="photo-input" class="btn btn-secondary photo-action-btn">🖼️ 写真を選択</label>
+              <input type="file" id="photo-input" accept="image/*" class="sr-only-input">
+            </div>
+            ` : `
+            <input type="file" id="photo-input" accept="image/*">
+            `}
           </div>
           <div id="upload-status" style="font-size:0.9rem;color:var(--muted);"></div>
           <div id="dup-warning" class="banner banner-warn hidden" style="margin-top:8px;"></div>
@@ -499,80 +562,86 @@
       });
     }
 
+    async function handlePhotoFileSelected(inputEl) {
+      const file = inputEl.files && inputEl.files[0];
+      if (!file) return;
+      const statusEl = document.getElementById('upload-status');
+      const dupEl = document.getElementById('dup-warning');
+      const warnEl = document.getElementById('ocr-warnings');
+
+      statusEl.textContent = '画像を最適化してアップロード中...';
+      try {
+        const prepared = await convertAndResizeImage(file, 1600);
+        const fd = new FormData();
+        fd.append('file', prepared);
+        fd.append('role', document.getElementById('upload-role').value);
+
+        const upRes = await apiFetch('/api/uploads', { method: 'POST', body: fd });
+        uploadedImages.push({ id: upRes.image.id, role: upRes.image.role });
+        renderPreviews();
+
+        if (upRes.duplicate_warning) {
+          dupEl.textContent = upRes.duplicate_warning;
+          dupEl.classList.remove('hidden');
+        }
+
+        // Start async OCR
+        statusEl.textContent = 'バーコード・文字を自動読み取り中...（手動入力もそのまま行えます）';
+        const job = await apiFetch(`/api/uploads/${upRes.image.id}/ocr`, { method: 'POST' });
+
+        // Poll OCR job
+        for (let i = 0; i < 120; i++) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const st = await apiFetch(`/api/ocr/${job.job_id}`);
+          if (st.status === 'done' || st.status === 'failed') {
+            if (st.result) {
+              const r = st.result;
+              if (r.issuer && !document.getElementById('v-issuer').value) document.getElementById('v-issuer').value = r.issuer;
+              if (r.title && !document.getElementById('v-title').value) document.getElementById('v-title').value = r.title;
+              if (r.kind) document.getElementById('v-kind').value = r.kind;
+              if (r.initial_amount !== null && r.initial_amount !== undefined && !document.getElementById('v-amount').value) {
+                document.getElementById('v-amount').value = r.initial_amount;
+              }
+              if (r.unit) document.getElementById('v-unit').value = r.unit;
+              if (r.valid_from) document.getElementById('v-valid-from').value = r.valid_from;
+              if (r.expires_at) document.getElementById('v-expires').value = r.expires_at;
+              if (r.code) document.getElementById('v-code').value = r.code;
+              if (r.code_format) document.getElementById('v-code-format').value = r.code_format;
+              if (r.conditions && !document.getElementById('v-conditions').value) document.getElementById('v-conditions').value = r.conditions;
+              if (r.category_guess) {
+                const found = state.categories.find((c) => c.name === r.category_guess);
+                if (found) document.getElementById('v-category').value = String(found.id);
+              }
+              reviewFlags = r.needs_review || {};
+              codeSource = r.code_source || '';
+              applyReviewBadges();
+
+              if (r.warnings && r.warnings.length > 0) {
+                warnEl.textContent = r.warnings.join(' / ');
+                warnEl.classList.remove('hidden');
+              }
+              statusEl.textContent = r.fallback_manual
+                ? '自動読み取りに失敗しました。元画像を確認しながら手動で入力してください。'
+                : '読み取り完了。元画像と見比べて内容を確認・修正してから登録してください。';
+            } else {
+              statusEl.textContent = st.error || '自動読み取りに失敗しました。手動入力をご利用ください。';
+            }
+            break;
+          }
+        }
+      } catch (err) {
+        statusEl.textContent = err.message;
+      }
+      inputEl.value = '';
+    }
+
+    const cameraInput = document.getElementById('camera-input');
+    if (cameraInput) {
+      cameraInput.addEventListener('change', () => handlePhotoFileSelected(cameraInput));
+    }
     const photoInput = document.getElementById('photo-input');
     if (photoInput) {
-      photoInput.addEventListener('change', async () => {
-        const file = photoInput.files && photoInput.files[0];
-        if (!file) return;
-        const statusEl = document.getElementById('upload-status');
-        const dupEl = document.getElementById('dup-warning');
-        const warnEl = document.getElementById('ocr-warnings');
-
-        statusEl.textContent = '画像を最適化してアップロード中...';
-        try {
-          const prepared = await convertAndResizeImage(file, 1600);
-          const fd = new FormData();
-          fd.append('file', prepared);
-          fd.append('role', document.getElementById('upload-role').value);
-
-          const upRes = await apiFetch('/api/uploads', { method: 'POST', body: fd });
-          uploadedImages.push({ id: upRes.image.id, role: upRes.image.role });
-          renderPreviews();
-
-          if (upRes.duplicate_warning) {
-            dupEl.textContent = upRes.duplicate_warning;
-            dupEl.classList.remove('hidden');
-          }
-
-          // Start async OCR
-          statusEl.textContent = 'バーコード・文字を自動読み取り中...（手動入力もそのまま行えます）';
-          const job = await apiFetch(`/api/uploads/${upRes.image.id}/ocr`, { method: 'POST' });
-
-          // Poll OCR job
-          for (let i = 0; i < 120; i++) {
-            await new Promise((r) => setTimeout(r, 1000));
-            const st = await apiFetch(`/api/ocr/${job.job_id}`);
-            if (st.status === 'done' || st.status === 'failed') {
-              if (st.result) {
-                const r = st.result;
-                if (r.issuer && !document.getElementById('v-issuer').value) document.getElementById('v-issuer').value = r.issuer;
-                if (r.title && !document.getElementById('v-title').value) document.getElementById('v-title').value = r.title;
-                if (r.kind) document.getElementById('v-kind').value = r.kind;
-                if (r.initial_amount !== null && r.initial_amount !== undefined && !document.getElementById('v-amount').value) {
-                  document.getElementById('v-amount').value = r.initial_amount;
-                }
-                if (r.unit) document.getElementById('v-unit').value = r.unit;
-                if (r.valid_from) document.getElementById('v-valid-from').value = r.valid_from;
-                if (r.expires_at) document.getElementById('v-expires').value = r.expires_at;
-                if (r.code) document.getElementById('v-code').value = r.code;
-                if (r.code_format) document.getElementById('v-code-format').value = r.code_format;
-                if (r.conditions && !document.getElementById('v-conditions').value) document.getElementById('v-conditions').value = r.conditions;
-                if (r.category_guess) {
-                  const found = state.categories.find((c) => c.name === r.category_guess);
-                  if (found) document.getElementById('v-category').value = String(found.id);
-                }
-                reviewFlags = r.needs_review || {};
-                codeSource = r.code_source || '';
-                applyReviewBadges();
-
-                if (r.warnings && r.warnings.length > 0) {
-                  warnEl.textContent = r.warnings.join(' / ');
-                  warnEl.classList.remove('hidden');
-                }
-                statusEl.textContent = r.fallback_manual
-                  ? '自動読み取りに失敗しました。元画像を確認しながら手動で入力してください。'
-                  : '読み取り完了。元画像と見比べて内容を確認・修正してから登録してください。';
-              } else {
-                statusEl.textContent = st.error || '自動読み取りに失敗しました。手動入力をご利用ください。';
-              }
-              break;
-            }
-          }
-        } catch (err) {
-          statusEl.textContent = err.message;
-        }
-        photoInput.value = '';
-      });
+      photoInput.addEventListener('change', () => handlePhotoFileSelected(photoInput));
     }
 
     document.getElementById('voucher-form').addEventListener('submit', async (e) => {

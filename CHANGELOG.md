@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.0.17 (2026-12-13)
+
+- iPhone / スマホ端末からの新規登録時に、ネイティブカメラを直接起動できる「📷 カメラで撮影」ボタン（`capture="environment"`）と「🖼️ 写真を選択」ボタンを表示するよう改善（PC ブラウザでは従来のファイル選択のみを表示）
+- iPhone 撮影画像向けに `<img>` + `URL.createObjectURL` による Canvas JPEG 変換フォールバックを追加
+- OCR 未設定バナーに「OCR モデル設定」ショートカットボタンを追加し、設定画面のモデル選択カードへ 1 クリックで移動できるよう改善
+- `scripts/setup.ps1` の `Set-ConfigOcrModel` を堅牢化（`config.yaml` に `model:` 行が欠落している場合でも自動挿入）
+
 ## v0.0.16 (2026-12-13)
 
 - `scripts/setup.ps1` で `--upgrade` (`-Upgrade`) と `--force-upgrade` (`-ForceUpgrade`) の挙動を明確に分離:

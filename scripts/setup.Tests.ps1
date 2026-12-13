@@ -257,6 +257,19 @@ ocr:
     Assert-True ($cfgAfter -match 'model:\s*"qwen2\.5vl:3b"') "Set-ConfigOcrModel: ocr.model が qwen2.5vl:3b に書き換わること"
     Assert-True ($cfgAfter -match 'listen:\s*"0\.0\.0\.0:9191"') "Set-ConfigOcrModel: 他セクションの設定が保持されること"
 
+    # Set-ConfigOcrModel when model: line is missing inside ocr: section
+    $cfgNoModel = Join-Path $tmpData "config-nomodel.yaml"
+    Set-Content -Path $cfgNoModel -Encoding UTF8 -Value @"
+ocr:
+  provider: ollama
+server:
+  listen: "0.0.0.0:8080"
+"@
+    $inserted = Set-ConfigOcrModel -CfgPath $cfgNoModel -ModelName "gemma3:4b"
+    Assert-True $inserted "Set-ConfigOcrModel: model 行欠落時でも追記に成功すること"
+    $cfgNoModelAfter = Get-Content -Path $cfgNoModel -Raw -Encoding UTF8
+    Assert-True ($cfgNoModelAfter -match 'model:\s*"gemma3:4b"') "Set-ConfigOcrModel: 追記された ocr.model が保存されること"
+
     # Parse-OtokumanVersionString
     Assert-Equal "v0.0.15" (Parse-OtokumanVersionString "otokuman v0.0.15 (commit: abc1234, built: 2026-12-13T00:00:00Z)") "Parse-OtokumanVersionString: 標準出力からバージョン抽出"
     Assert-Equal "(取得失敗)" (Parse-OtokumanVersionString "") "Parse-OtokumanVersionString: 空文字列を安全に扱う"

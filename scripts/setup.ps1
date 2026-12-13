@@ -53,7 +53,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.16"
+$ScriptVersion = "v0.0.17"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -920,11 +920,18 @@ function Set-ConfigOcrModel {
     $lines = @(Get-Content -Path $CfgPath -Encoding UTF8)
     $out = New-Object System.Collections.Generic.List[string]
     $inOcr = $false
+    $foundOcr = $false
     $replaced = $false
 
     foreach ($line in $lines) {
         if ($line -match '^[A-Za-z0-9_]+:') {
+            # If leaving ocr: section without having found a model: line, insert one right before next section
+            if ($inOcr -and (-not $replaced)) {
+                $out.Add("  model: `"$ModelName`"")
+                $replaced = $true
+            }
             $inOcr = ($line -match '^ocr:\s*$')
+            if ($inOcr) { $foundOcr = $true }
         }
         if ($inOcr -and (-not $replaced) -and ($line -match '^(\s*)model:\s*.*$')) {
             $indent = $Matches[1]
@@ -933,6 +940,18 @@ function Set-ConfigOcrModel {
         } else {
             $out.Add($line)
         }
+    }
+    if ($inOcr -and (-not $replaced)) {
+        $out.Add("  model: `"$ModelName`"")
+        $replaced = $true
+    }
+    if (-not $foundOcr) {
+        $out.Add("")
+        $out.Add("ocr:")
+        $out.Add("  provider: ollama")
+        $out.Add("  base_url: `"http://127.0.0.1:11434`"")
+        $out.Add("  model: `"$ModelName`"")
+        $replaced = $true
     }
     if ($replaced) {
         [System.IO.File]::WriteAllLines($CfgPath, $out, (New-Object System.Text.UTF8Encoding($false)))
