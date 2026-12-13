@@ -51,10 +51,10 @@ Invoke-Checked "otokuman.exe version" { & .\bin\otokuman.exe version }
 Invoke-Checked "otokuman.exe selftest" { & .\bin\otokuman.exe selftest }
 Invoke-Checked "updater.exe version" { & .\bin\updater.exe version }
 
-Write-Host "==> 7. PowerShell 5.1 comprehensive test suite on scripts/setup.ps1"
+Write-Host "==> 7. PowerShell 5.1 comprehensive test suite on otokuman-ctl.ps1"
 if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
-    Invoke-Checked "PS 5.1 parse setup.ps1 & setup.Tests.ps1" {
-        powershell.exe -NoProfile -Command 'foreach ($f in @(".\scripts\setup.ps1", ".\scripts\setup.Tests.ps1")) { $errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs); if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error "${f}: $($_.Message)" }; exit 1 } }'
+    Invoke-Checked "PS 5.1 parse otokuman-ctl.ps1 & setup.Tests.ps1" {
+        powershell.exe -NoProfile -Command 'foreach ($f in @(".\otokuman-ctl.ps1", ".\scripts\setup.Tests.ps1")) { $errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs); if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error "${f}: $($_.Message)" }; exit 1 } }'
     }
     Invoke-Checked "setup.Tests.ps1 (PowerShell 5.1)" {
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.Tests.ps1 -BuiltWebappExe .\bin\otokuman.exe
@@ -62,8 +62,8 @@ if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
 }
 
 if (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue) {
-    Write-Host "==> 8. PSScriptAnalyzer on scripts/setup.ps1"
-    $findings = Invoke-ScriptAnalyzer -Path .\scripts\setup.ps1 -Severity Error
+    Write-Host "==> 8. PSScriptAnalyzer on otokuman-ctl.ps1"
+    $findings = Invoke-ScriptAnalyzer -Path .\otokuman-ctl.ps1 -Severity Error
     if ($findings) {
         $findings | Format-Table
         throw "PSScriptAnalyzer でエラーが検出されました"

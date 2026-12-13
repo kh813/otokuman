@@ -1148,7 +1148,7 @@
           </div>
           <div id="rapidocr-info-box" class="${activeProvider === 'rapidocr' ? '' : 'hidden'}" style="font-size:0.84rem;color:var(--muted);margin-bottom:10px;">
             RapidOCR 状態: <strong>${esc(ocrModels.rapidocr_detail || '未確認')}</strong>
-            ${!ocrModels.rapidocr_ready ? '<div style="margin-top:4px;">※ Windows 管理者 PowerShell で <code>.\\scripts\\setup.ps1 --setup-rapidocr</code> を実行すると RapidOCR と軽量分析モデルを一括導入できます。</div>' : ''}
+            ${!ocrModels.rapidocr_ready ? '<div style="margin-top:4px;">※ Windows 管理者 PowerShell で <code>.\\otokuman-ctl.ps1 --setup-rapidocr</code> を実行すると RapidOCR と軽量分析モデルを一括導入できます。</div>' : ''}
           </div>
           <div id="ocr-model-feedback" style="font-size:0.86rem;color:var(--primary);margin-bottom:8px;"></div>
           <div class="btn-group">
@@ -1157,7 +1157,7 @@
           </div>
         </form>
         <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);font-size:0.82rem;color:var(--muted);">
-          <div><strong>おすすめセットアップ（高速文字起こし＋軽量 LLM 分析）:</strong> <code>.\\scripts\\setup.ps1 --setup-rapidocr</code></div>
+          <div><strong>おすすめセットアップ（高速文字起こし＋軽量 LLM 分析）:</strong> <code>.\\otokuman-ctl.ps1 --setup-rapidocr</code></div>
           <div style="margin-top:6px;"><strong>推奨 Ollama モデル一覧:</strong></div>
           ${(ocrModels.recommended_models || []).map((rm) => {
             const has = installedNames.has(rm.name);

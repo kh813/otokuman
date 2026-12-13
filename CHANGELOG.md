@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.0.25 (2026-12-13)
+
+- **管理スクリプトを `otokuman-ctl.ps1`（Windows）/ `otokuman-ctl.sh`（macOS / Linux）に改名し、バイナリと同階層（ルート直下）へ配置**:
+  - 配布 ZIP 内の `scripts/` フォルダを廃止し、`otokuman.exe` / `otokuman` と同じ直下に `otokuman-ctl.ps1` / `otokuman-ctl.sh` を配置（`.\otokuman-ctl.ps1 --upgrade` / `./otokuman-ctl.sh --setup-rapidocr` で実行可能）
+  - インストールおよびアップグレード時に `INSTALL_DIR\otokuman-ctl.ps1` も自動配置・自己更新するよう更新し、`INSTALL_DIR` 直下から実行した場合の同一ファイル上書きも安全にガード
+  - `README.md`、Web 管理画面の案内、`otokuman check` の案内、CI / Release ワークフローおよび全自動テストを新名称・新配置に更新
+
 ## v0.0.24 (2026-12-13)
 
 - **YAML インデント破損（`yaml: line 17: did not find expected key`）を根本修正＆自動修復**:

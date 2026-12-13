@@ -58,7 +58,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.24"
+$ScriptVersion = "v0.0.25"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -68,7 +68,7 @@ $LegacyBlockFirewallRule = "otokuman-block-external-8080"
 
 function Show-SetupUsage {
     Write-Host ""
-    Write-Host "otokuman setup.ps1 ($ScriptVersion) 有効なオプション一覧:" -ForegroundColor Yellow
+    Write-Host "otokuman otokuman-ctl.ps1 ($ScriptVersion) 有効なオプション一覧:" -ForegroundColor Yellow
     Write-Host "  (オプションなし)        新規導入 / 修復（既存データは保持・完了後にサービス自動再起動）"
     Write-Host "  -Upgrade                サービスを一時停止して最新版バイナリへ入れ替え、サービスを再起動 (別名: --upgrade, upgrade)"
     Write-Host "  -ForceUpgrade           バイナリ破損・サービス未起動/異常時でも強制的に置換・再登録して起動 (別名: --force-upgrade, force-upgrade)"
@@ -85,7 +85,7 @@ function Show-SetupUsage {
     Write-Host "  -Uninstall              アプリ専用サービスと実行ファイルを解除・データは保持 (別名: uninstall)"
     Write-Host "  -KeepData               -Uninstall 時にデータ保持を明示"
     Write-Host "  -PurgeData              -Uninstall 時に確認後 DATA_DIR も削除"
-    Write-Host "  -Version                setup.ps1 と導入済み otokuman.exe のバージョンを表示 (別名: version / 一般権限可)"
+    Write-Host "  -Version                otokuman-ctl.ps1 と導入済み otokuman.exe のバージョンを表示 (別名: version / 一般権限可)"
     Write-Host "  -Help                   このヘルプを表示 (別名: help / 一般権限可)"
     Write-Host "  -WhatIf                 変更せず実行内容のみ事前確認"
     Write-Host ""
@@ -94,7 +94,7 @@ function Show-SetupUsage {
 function Fail-InvalidOption {
     param([string]$Reason)
     $loc = if ($PSCommandPath) { " @ $PSCommandPath" } else { "" }
-    Write-Host "【エラー】(setup.ps1 $ScriptVersion$loc) $Reason" -ForegroundColor Red
+    Write-Host "【エラー】(otokuman-ctl.ps1 $ScriptVersion$loc) $Reason" -ForegroundColor Red
     Show-SetupUsage
     exit 2
 }
@@ -434,7 +434,7 @@ function Sync-UpdateStateAfterUpgrade {
         target_version = $InstalledTag
         latest_version = $InstalledTag
         last_check_at  = $nowStr
-        last_result    = "setup.ps1 -ForceUpgrade により $InstalledTag へ更新しました"
+        last_result    = "otokuman-ctl.ps1 -ForceUpgrade により $InstalledTag へ更新しました"
         updated_at     = $nowStr
     }
     $json = $state | ConvertTo-Json -Depth 4
@@ -512,10 +512,7 @@ function Test-IsOtokumanProcess {
 
 function Get-OtokumanProcesses {
     param([string]$FilterName = "")
-    $rootDir = ""
-    if ($PSScriptRoot) {
-        try { $rootDir = Split-Path -Parent $PSScriptRoot } catch {}
-    }
+    $rootDir = if ($PSScriptRoot) { $PSScriptRoot } else { "" }
     $matched = @()
     $all = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $_.ProcessName -match '^(otokuman|updater)([-_].*)?$'
@@ -753,7 +750,7 @@ function Show-VersionSummary {
 
     Write-Host ""
     Write-Host "============================================================" -ForegroundColor Cyan
-    Write-Host "otokuman バージョン確認 (setup.ps1 $ScriptVersion):" -ForegroundColor Cyan
+    Write-Host "otokuman バージョン確認 (otokuman-ctl.ps1 $ScriptVersion):" -ForegroundColor Cyan
     if ($BeforeVersion) {
         Write-Host "  更新前バージョン         : $BeforeVersion"
     }
@@ -805,7 +802,7 @@ function Start-OtokumanServices {
     foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
         if (-not $svcObj) {
-            Write-SetupLog "WARN" "サービス ($svcName) が登録されていません。先に '.\scripts\setup.ps1' を実行してください。"
+            Write-SetupLog "WARN" "サービス ($svcName) が登録されていません。先に '.\otokuman-ctl.ps1' を実行してください。"
             continue
         }
         if ($PSCmdlet.ShouldProcess($svcName, "Windows サービス起動")) {
@@ -839,7 +836,7 @@ function Show-OtokumanStatus {
     param([string]$CfgPath)
     $binVer = Get-InstalledOtokumanVersion
     Write-Host ""
-    Write-Host "---------------- otokuman サービス・稼働状況 (setup.ps1 $ScriptVersion) ----------------"
+    Write-Host "---------------- otokuman サービス・稼働状況 (otokuman-ctl.ps1 $ScriptVersion) ----------------"
     Write-Host "  導入済みバイナリ     : $binVer ($InstallDir\otokuman.exe)"
     foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
@@ -1535,9 +1532,9 @@ function Reset-ConfigFromExample {
     $candidates = @()
     if ($PreferredExamplePath) { $candidates += $PreferredExamplePath }
     if ($PSScriptRoot) {
-        $rootDir = Split-Path -Parent $PSScriptRoot
-        if ($rootDir) { $candidates += (Join-Path $rootDir "config.yaml.example") }
+        $candidates += (Join-Path $PSScriptRoot "config.yaml.example")
     }
+    $candidates += (Join-Path $InstallDir "config.yaml.example")
     $candidates += (Join-Path $DataDir "config.yaml.example")
 
     $srcEx = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
@@ -1596,7 +1593,7 @@ if ($Help) {
 
 if ($Version) {
     $installedVer = Get-InstalledOtokumanVersion
-    Write-Host "setup.ps1 : $ScriptVersion"
+    Write-Host "otokuman-ctl.ps1 : $ScriptVersion"
     Write-Host "otokuman  : $installedVer ($InstallDir\otokuman.exe)"
     exit 0
 }
@@ -1670,13 +1667,13 @@ if ($Upgrade -or $ForceUpgrade) {
         if ((-not (Test-Path $installedExe)) -or ($beforeVer -eq "(未導入)") -or ($beforeVer -eq "(取得失敗)")) {
             Write-Host "【エラー】導入済みバイナリが見つからないか破損しています ($installedExe / version=$beforeVer)。" -ForegroundColor Red
             Write-Host "強制的にバイナリを置き換えて復旧起動するには以下を実行してください:" -ForegroundColor Yellow
-            Write-Host "  .\scripts\setup.ps1 --force-upgrade" -ForegroundColor Yellow
+            Write-Host "  .\otokuman-ctl.ps1 --force-upgrade" -ForegroundColor Yellow
             exit 1
         }
         if (-not $existingSvc) {
             Write-Host "【エラー】Windows サービス ($WebappServiceName) が未登録です。" -ForegroundColor Red
             Write-Host "サービス未登録／未起動の状態から強制アップグレード＆サービス登録・起動するには以下を実行してください:" -ForegroundColor Yellow
-            Write-Host "  .\scripts\setup.ps1 --force-upgrade" -ForegroundColor Yellow
+            Write-Host "  .\otokuman-ctl.ps1 --force-upgrade" -ForegroundColor Yellow
             exit 1
         }
     }
@@ -1689,7 +1686,7 @@ if ($Upgrade -or $ForceUpgrade) {
         "https://api.github.com/repos/$repo/releases/latest"
     }
 
-    Write-SetupLog "INFO" "$modeLabel を開始します (repo=$repo, setup.ps1=$ScriptVersion)..."
+    Write-SetupLog "INFO" "$modeLabel を開始します (repo=$repo, otokuman-ctl.ps1=$ScriptVersion)..."
     $headers = @{ "User-Agent" = "otokuman-setup"; "Accept" = "application/vnd.github+json" }
     $rel = Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Get
     $tag = "$($rel.tag_name)".Trim()
@@ -1719,7 +1716,7 @@ if ($Upgrade -or $ForceUpgrade) {
             if ($hzNow -and $hzNow.version) { $liveNow = "$($hzNow.version)" }
         } catch {}
         if ($liveNow -eq $tag) {
-            Write-SetupLog "INFO" "すでに最新版 ($tag) が稼働中です。強制的に再適用・再登録する場合は '.\scripts\setup.ps1 --force-upgrade' を実行してください。"
+            Write-SetupLog "INFO" "すでに最新版 ($tag) が稼働中です。強制的に再適用・再登録する場合は '.\otokuman-ctl.ps1 --force-upgrade' を実行してください。"
             [void](Show-VersionSummary -BeforeVersion $beforeVer -CfgPath $cfgPath -ExpectedVersion $tag)
             Show-AccessURLs $cfgPath
             exit 0
@@ -1786,13 +1783,13 @@ if ($Upgrade -or $ForceUpgrade) {
         }
         Write-SetupLog "INFO" "バイナリ置換 OK ($InstallDir\otokuman.exe -> $afterBinVer)"
 
-        # Also refresh binaries next to setup.ps1 (e.g. C:\Shared\otokuman) if they exist there
-        if ($PSScriptRoot) {
-            $rootDir = Split-Path -Parent $PSScriptRoot
+        # Also refresh binaries next to otokuman-ctl.ps1 (e.g. C:\Shared\otokuman) if different from InstallDir
+        $normInstallDir = $InstallDir.TrimEnd('\', '/').ToLowerInvariant()
+        if ($PSScriptRoot -and ($PSScriptRoot.TrimEnd('\', '/').ToLowerInvariant() -ne $normInstallDir)) {
             foreach ($binName in @("otokuman.exe", "updater.exe")) {
                 $srcB = Join-Path $extractDir $binName
-                $dstB = if ($rootDir) { Join-Path $rootDir $binName } else { "" }
-                if ($dstB -and (Test-Path $dstB)) {
+                $dstB = Join-Path $PSScriptRoot $binName
+                if (Test-Path $dstB) {
                     try {
                         Copy-Item -Path $srcB -Destination $dstB -Force -ErrorAction Stop
                         Write-SetupLog "INFO" "展開フォルダの $dstB も $tag に更新しました。"
@@ -1803,25 +1800,23 @@ if ($Upgrade -or $ForceUpgrade) {
             }
         }
 
-        # Update setup.ps1 (both current script path and INSTALL_DIR\scripts\setup.ps1) and config.yaml.example
-        $newSetup = Join-Path $extractDir "scripts\setup.ps1"
-        if (Test-Path $newSetup) {
+        # Update otokuman-ctl.ps1 (both current script path and INSTALL_DIR\otokuman-ctl.ps1) and config.yaml.example
+        $newCtl = Join-Path $extractDir "otokuman-ctl.ps1"
+        if (Test-Path $newCtl) {
+            $instCtl = Join-Path $InstallDir "otokuman-ctl.ps1"
             if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
-                Copy-Item -Path $newSetup -Destination $PSCommandPath -Force
-                Write-SetupLog "INFO" "setup.ps1 ($PSCommandPath) も $tag 版へ更新しました。"
+                Copy-Item -Path $newCtl -Destination $PSCommandPath -Force
+                Write-SetupLog "INFO" "otokuman-ctl.ps1 ($PSCommandPath) も $tag 版へ更新しました。"
             }
-            $instScriptsDir = Join-Path $InstallDir "scripts"
-            if (-not (Test-Path $instScriptsDir)) { New-Item -ItemType Directory -Path $instScriptsDir -Force | Out-Null }
-            Copy-Item -Path $newSetup -Destination (Join-Path $instScriptsDir "setup.ps1") -Force
+            if (-not $PSCommandPath -or ($PSCommandPath.ToLowerInvariant() -ne $instCtl.ToLowerInvariant())) {
+                Copy-Item -Path $newCtl -Destination $instCtl -Force
+            }
         }
 
         $newExample = Join-Path $extractDir "config.yaml.example"
         if (Test-Path $newExample) {
-            if ($PSScriptRoot) {
-                $rootDir = Split-Path -Parent $PSScriptRoot
-                if ($rootDir -and (Test-Path $rootDir)) {
-                    Copy-Item -Path $newExample -Destination (Join-Path $rootDir "config.yaml.example") -Force
-                }
+            if ($PSScriptRoot -and (Test-Path $PSScriptRoot)) {
+                Copy-Item -Path $newExample -Destination (Join-Path $PSScriptRoot "config.yaml.example") -Force
             }
             if (Test-Path $DataDir) {
                 Copy-Item -Path $newExample -Destination (Join-Path $DataDir "config.yaml.example") -Force
@@ -2044,7 +2039,7 @@ if ($Uninstall) {
 # ==============================================================================
 Ensure-DataDirectoriesAndACLs
 
-Write-SetupLog "INFO" "otokuman セットアップを開始します (setup.ps1=$ScriptVersion, INSTALL_DIR=$InstallDir, DATA_DIR=$DataDir)"
+Write-SetupLog "INFO" "otokuman セットアップを開始します (otokuman-ctl.ps1=$ScriptVersion, INSTALL_DIR=$InstallDir, DATA_DIR=$DataDir)"
 
 # 2. Check / install Ollama (checks PATH + standard install paths; skips if already installed)
 $ollamaExe = Find-OllamaExe
@@ -2115,12 +2110,9 @@ if (-not $SkipOllama -and $PSCmdlet.ShouldProcess($OllamaTaskName, "Ollama 常�
     }
 }
 
-# 5. Copy binaries (auto-detect unzipped release folder if BinarySourceDir is omitted)
+# 5. Copy binaries (auto-detect unzipped release folder next to otokuman-ctl.ps1 if BinarySourceDir is omitted)
 if (-not $BinarySourceDir) {
-    $parentDir = Split-Path -Parent $PSScriptRoot
-    if ($parentDir -and (Test-Path (Join-Path $parentDir "otokuman.exe"))) {
-        $BinarySourceDir = $parentDir
-    } elseif (Test-Path (Join-Path $PSScriptRoot "otokuman.exe")) {
+    if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "otokuman.exe"))) {
         $BinarySourceDir = $PSScriptRoot
     }
 }
@@ -2131,12 +2123,24 @@ if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
     # Stop running services and any stray manual processes before replacing executables on Windows
     Stop-OtokumanRuntime -CfgPath $cfgPath
 
-    foreach ($bin in @("otokuman.exe", "updater.exe")) {
-        $src = Join-Path $BinarySourceDir $bin
-        $dst = Join-Path $InstallDir $bin
-        if (Test-Path $src) {
-            if ($PSCmdlet.ShouldProcess($dst, "バイナリ配置 ($bin)")) {
-                Copy-Item -Path $src -Destination $dst -Force
+    $sameInstallDir = ($BinarySourceDir.TrimEnd('\', '/').ToLowerInvariant() -eq $InstallDir.TrimEnd('\', '/').ToLowerInvariant())
+    if (-not $sameInstallDir) {
+        foreach ($bin in @("otokuman.exe", "updater.exe")) {
+            $src = Join-Path $BinarySourceDir $bin
+            $dst = Join-Path $InstallDir $bin
+            if (Test-Path $src) {
+                if ($PSCmdlet.ShouldProcess($dst, "バイナリ配置 ($bin)")) {
+                    Copy-Item -Path $src -Destination $dst -Force
+                }
+            }
+        }
+    }
+
+    if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
+        $dstCtl = Join-Path $InstallDir "otokuman-ctl.ps1"
+        if ($PSCommandPath.ToLowerInvariant() -ne $dstCtl.ToLowerInvariant()) {
+            if ($PSCmdlet.ShouldProcess($dstCtl, "管理スクリプト配置 (otokuman-ctl.ps1)")) {
+                Copy-Item -Path $PSCommandPath -Destination $dstCtl -Force
             }
         }
     }

@@ -1,13 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    scripts/setup.ps1 の包括的自動テストスイート (Windows PowerShell 5.1 実行検証)
+    otokuman-ctl.ps1 の包括的自動テストスイート (Windows PowerShell 5.1 実行検証)
 .DESCRIPTION
     構文検証・UTF-8 BOM 検証・無効オプション/矛盾組み合わせ拒否・サブコマンド解決・
     純粋関数ユニットテスト・実バイナリを使った -Status / -Version / -Help / -Uninstall -WhatIf の
     エンドツーエンド動作をすべて検証します。
 #>
 param(
-    [string]$SetupScriptPath = (Join-Path $PSScriptRoot "setup.ps1"),
+    [string]$SetupScriptPath = (Join-Path (Split-Path -Parent $PSScriptRoot) "otokuman-ctl.ps1"),
     [string]$BuiltWebappExe = ""
 )
 
@@ -88,7 +88,7 @@ function Invoke-SetupCommand {
 }
 
 Write-Host "============================================================"
-Write-Host "setup.ps1 自動テストスイートを開始します"
+Write-Host "otokuman-ctl.ps1 自動テストスイートを開始します"
 Write-Host "対象: $SetupScriptPath"
 Write-Host "============================================================"
 
@@ -102,7 +102,7 @@ Assert-True ($null -eq $parseErrors -or $parseErrors.Count -eq 0) "PowerShell �
 
 $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $SetupScriptPath))
 $hasUtf8Bom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
-Assert-True $hasUtf8Bom "setup.ps1 が UTF-8 BOM 付きであること（PS 5.1 日本語文字化け防止）"
+Assert-True $hasUtf8Bom "otokuman-ctl.ps1 が UTF-8 BOM 付きであること（PS 5.1 日本語文字化け防止）"
 
 # ------------------------------------------------------------------
 # 2. 無効オプション・不明引数・スペルミス・矛盾オプションの厳格拒否テスト
@@ -153,8 +153,8 @@ New-Item -ItemType Directory -Path $tmpData -Force | Out-Null
 try {
     foreach ($helpArg in @("-Help", "--help", "help")) {
         $res = Invoke-SetupCLI -ArgList @($helpArg)
-        Assert-Equal 0 $res.ExitCode "setup.ps1 $helpArg が exit 0 で終了すること"
-        Assert-True ($res.Output -match "有効なオプション一覧") "setup.ps1 $helpArg がヘルプを表示すること"
+        Assert-Equal 0 $res.ExitCode "otokuman-ctl.ps1 $helpArg が exit 0 で終了すること"
+        Assert-True ($res.Output -match "有効なオプション一覧") "otokuman-ctl.ps1 $helpArg がヘルプを表示すること"
     }
 
     if ($BuiltWebappExe -and (Test-Path $BuiltWebappExe)) {
@@ -163,17 +163,17 @@ try {
 
     foreach ($verArg in @("-Version", "--version", "version")) {
         $res = Invoke-SetupCLI -ArgList @($verArg, "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
-        Assert-Equal 0 $res.ExitCode "setup.ps1 $verArg が exit 0 で終了すること"
-        Assert-True ($res.Output -match "setup\.ps1\s*:\s*v\d+\.\d+\.\d+") "setup.ps1 $verArg がスクリプトバージョンを表示すること"
+        Assert-Equal 0 $res.ExitCode "otokuman-ctl.ps1 $verArg が exit 0 で終了すること"
+        Assert-True ($res.Output -match "otokuman-ctl\.ps1\s*:\s*v\d+\.\d+\.\d+") "otokuman-ctl.ps1 $verArg がスクリプトバージョンを表示すること"
         if ($BuiltWebappExe -and (Test-Path $BuiltWebappExe)) {
-            Assert-True ($res.Output -match "otokuman\s*:\s*v") "setup.ps1 $verArg が導入済み otokuman.exe のバージョンを表示すること"
+            Assert-True ($res.Output -match "otokuman\s*:\s*v") "otokuman-ctl.ps1 $verArg が導入済み otokuman.exe のバージョンを表示すること"
         }
     }
 
     foreach ($stArg in @("-Status", "--status", "status")) {
         $res = Invoke-SetupCLI -ArgList @($stArg, "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
-        Assert-Equal 0 $res.ExitCode "setup.ps1 $stArg が exit 0 で終了すること"
-        Assert-True ($res.Output -match "サービス・稼働状況") "setup.ps1 $stArg がステータスヘッダを表示すること"
+        Assert-Equal 0 $res.ExitCode "otokuman-ctl.ps1 $stArg が exit 0 で終了すること"
+        Assert-True ($res.Output -match "サービス・稼働状況") "otokuman-ctl.ps1 $stArg がステータスヘッダを表示すること"
     }
 
     # ------------------------------------------------------------------
@@ -184,12 +184,12 @@ try {
     foreach ($unArg in @("-Uninstall", "--uninstall", "uninstall")) {
         $res = Invoke-SetupCLI -ArgList @($unArg, "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
         if ($isAdminNow) {
-            Assert-Equal 0 $res.ExitCode "setup.ps1 $unArg -WhatIf が exit 0 で終了すること"
-            Assert-True ($res.Output -match "アンインストール") "setup.ps1 $unArg -WhatIf がアンインストール処理に入ること"
-            Assert-True ($res.Output -notmatch "otokuman アクセス URL") "setup.ps1 $unArg -WhatIf でアクセス URL が表示されないこと"
-            Assert-True ($res.Output -match "既定により保持されました") "setup.ps1 $unArg -WhatIf で既定データ保持メッセージが出ること"
+            Assert-Equal 0 $res.ExitCode "otokuman-ctl.ps1 $unArg -WhatIf が exit 0 で終了すること"
+            Assert-True ($res.Output -match "アンインストール") "otokuman-ctl.ps1 $unArg -WhatIf がアンインストール処理に入ること"
+            Assert-True ($res.Output -notmatch "otokuman アクセス URL") "otokuman-ctl.ps1 $unArg -WhatIf でアクセス URL が表示されないこと"
+            Assert-True ($res.Output -match "既定により保持されました") "otokuman-ctl.ps1 $unArg -WhatIf で既定データ保持メッセージが出ること"
         } else {
-            Assert-True ($res.ExitCode -ne 0) "非管理者では setup.ps1 $unArg が管理者権限エラーで停止すること"
+            Assert-True ($res.ExitCode -ne 0) "非管理者では otokuman-ctl.ps1 $unArg が管理者権限エラーで停止すること"
             Assert-True ($res.Output -notmatch "otokuman アクセス URL") "非管理者でもアクセス URL は表示されないこと"
         }
         Assert-True (Test-Path $tmpInstall) "-WhatIf では一時 INSTALL_DIR が削除されないこと"
@@ -199,8 +199,8 @@ try {
     if ($isAdminNow) {
         foreach ($stopArg in @("-Stop", "--stop", "stop")) {
             $res = Invoke-SetupCLI -ArgList @($stopArg, "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
-            Assert-Equal 0 $res.ExitCode "setup.ps1 $stopArg -WhatIf が exit 0 で終了すること"
-            Assert-True ($res.Output -notmatch "otokuman アクセス URL") "setup.ps1 $stopArg -WhatIf でアクセス URL が表示されないこと"
+            Assert-Equal 0 $res.ExitCode "otokuman-ctl.ps1 $stopArg -WhatIf が exit 0 で終了すること"
+            Assert-True ($res.Output -notmatch "otokuman アクセス URL") "otokuman-ctl.ps1 $stopArg -WhatIf でアクセス URL が表示されないこと"
         }
 
         # Broken / uninstalled state: --upgrade MUST fail and guide to --force-upgrade
@@ -208,26 +208,26 @@ try {
         New-Item -ItemType Directory -Path $emptyInstall -Force | Out-Null
         foreach ($upArg in @("-Upgrade", "--upgrade", "upgrade")) {
             $res = Invoke-SetupCLI -ArgList @($upArg, "-WhatIf", "-InstallDir", $emptyInstall, "-DataDir", $tmpData)
-            Assert-True ($res.ExitCode -ne 0) "未導入状態で setup.ps1 $upArg が失敗して停止すること (exit=$($res.ExitCode))"
-            Assert-True ($res.Output -match "--force-upgrade") "未導入状態で setup.ps1 $upArg が --force-upgrade を案内すること"
+            Assert-True ($res.ExitCode -ne 0) "未導入状態で otokuman-ctl.ps1 $upArg が失敗して停止すること (exit=$($res.ExitCode))"
+            Assert-True ($res.Output -match "--force-upgrade") "未導入状態で otokuman-ctl.ps1 $upArg が --force-upgrade を案内すること"
         }
 
         # Broken / uninstalled / service-not-running state: --force-upgrade MUST proceed cleanly
         foreach ($fupArg in @("-ForceUpgrade", "--force-upgrade", "force-upgrade")) {
             $res = Invoke-SetupCLI -ArgList @($fupArg, "-WhatIf", "-InstallDir", $emptyInstall, "-DataDir", $tmpData)
-            Assert-Equal 0 $res.ExitCode "未導入・サービス未起動状態でも setup.ps1 $fupArg -WhatIf が正常に進行すること (out=$($res.Output))"
-            Assert-True ($res.Output -match "強制アップグレード") "setup.ps1 $fupArg -WhatIf が強制アップグレード経路に入ること"
+            Assert-Equal 0 $res.ExitCode "未導入・サービス未起動状態でも otokuman-ctl.ps1 $fupArg -WhatIf が正常に進行すること (out=$($res.Output))"
+            Assert-True ($res.Output -match "強制アップグレード") "otokuman-ctl.ps1 $fupArg -WhatIf が強制アップグレード経路に入ること"
         }
 
         foreach ($rArg in @("-SetupRapidOcr", "--setup-rapidocr", "setup-rapidocr")) {
             $res = Invoke-SetupCLI -ArgList @($rArg, "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
-            Assert-Equal 0 $res.ExitCode "setup.ps1 $rArg -WhatIf が exit 0 で終了すること"
-            Assert-True ($res.Output -match "rapidocr-onnxruntime") "setup.ps1 $rArg -WhatIf が RapidOCR セットアップ経路に入ること"
+            Assert-Equal 0 $res.ExitCode "otokuman-ctl.ps1 $rArg -WhatIf が exit 0 で終了すること"
+            Assert-True ($res.Output -match "rapidocr-onnxruntime") "otokuman-ctl.ps1 $rArg -WhatIf が RapidOCR セットアップ経路に入ること"
         }
         $resHybrid = Invoke-SetupCLI -ArgList @("--setup-rapidocr", "-OcrModel", "qwen2.5:3b", "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
-        Assert-Equal 0 $resHybrid.ExitCode "setup.ps1 --setup-rapidocr -OcrModel qwen2.5:3b -WhatIf が許可されること"
+        Assert-Equal 0 $resHybrid.ExitCode "otokuman-ctl.ps1 --setup-rapidocr -OcrModel qwen2.5:3b -WhatIf が許可されること"
         $resRapidOnly = Invoke-SetupCLI -ArgList @("--setup-rapidocr", "-SkipOllama", "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
-        Assert-Equal 0 $resRapidOnly.ExitCode "setup.ps1 --setup-rapidocr -SkipOllama -WhatIf が許可されること"
+        Assert-Equal 0 $resRapidOnly.ExitCode "otokuman-ctl.ps1 --setup-rapidocr -SkipOllama -WhatIf が許可されること"
     }
 
     # ------------------------------------------------------------------
@@ -235,26 +235,26 @@ try {
     # ------------------------------------------------------------------
     Write-Host "`n[4b] 対話 PowerShell (-Command) パーサー実機テスト"
     $cmdStatus = Invoke-SetupCommand "--status -InstallDir '$tmpInstall' -DataDir '$tmpData'"
-    Assert-Equal 0 $cmdStatus.ExitCode "対話PS: setup.ps1 --status が exit 0 で成功すること (out=$($cmdStatus.Output))"
+    Assert-Equal 0 $cmdStatus.ExitCode "対話PS: otokuman-ctl.ps1 --status が exit 0 で成功すること (out=$($cmdStatus.Output))"
     $cmdVer = Invoke-SetupCommand "--version -InstallDir '$tmpInstall' -DataDir '$tmpData'"
-    Assert-Equal 0 $cmdVer.ExitCode "対話PS: setup.ps1 --version が exit 0 で成功すること"
+    Assert-Equal 0 $cmdVer.ExitCode "対話PS: otokuman-ctl.ps1 --version が exit 0 で成功すること"
     $cmdHelp = Invoke-SetupCommand "--help"
-    Assert-Equal 0 $cmdHelp.ExitCode "対話PS: setup.ps1 --help が exit 0 で成功すること"
+    Assert-Equal 0 $cmdHelp.ExitCode "対話PS: otokuman-ctl.ps1 --help が exit 0 で成功すること"
     $cmdBad = Invoke-SetupCommand "--unknown-flag-xyz"
-    Assert-True ($cmdBad.ExitCode -ne 0) "対話PS: setup.ps1 --unknown-flag-xyz が拒否されること (exit=$($cmdBad.ExitCode))"
+    Assert-True ($cmdBad.ExitCode -ne 0) "対話PS: otokuman-ctl.ps1 --unknown-flag-xyz が拒否されること (exit=$($cmdBad.ExitCode))"
     if ($isAdminNow) {
         $cmdRapid = Invoke-SetupCommand "--setup-rapidocr -WhatIf -InstallDir '$tmpInstall' -DataDir '$tmpData'"
-        Assert-Equal 0 $cmdRapid.ExitCode "対話PS: setup.ps1 --setup-rapidocr -WhatIf が exit 0 で成功すること (out=$($cmdRapid.Output))"
+        Assert-Equal 0 $cmdRapid.ExitCode "対話PS: otokuman-ctl.ps1 --setup-rapidocr -WhatIf が exit 0 で成功すること (out=$($cmdRapid.Output))"
         Assert-True ($cmdRapid.Output -match "rapidocr-onnxruntime") "対話PS: --setup-rapidocr が RapidOCR 処理に入ること"
 
         $cmdRapidSkip = Invoke-SetupCommand "--setup-rapidocr --skip-ollama -WhatIf -InstallDir '$tmpInstall' -DataDir '$tmpData'"
-        Assert-Equal 0 $cmdRapidSkip.ExitCode "対話PS: setup.ps1 --setup-rapidocr --skip-ollama -WhatIf が exit 0 で成功すること (out=$($cmdRapidSkip.Output))"
+        Assert-Equal 0 $cmdRapidSkip.ExitCode "対話PS: otokuman-ctl.ps1 --setup-rapidocr --skip-ollama -WhatIf が exit 0 で成功すること (out=$($cmdRapidSkip.Output))"
 
         $cmdForceReset = Invoke-SetupCommand "--force-upgrade --reset-config -WhatIf -InstallDir '$emptyInstall' -DataDir '$tmpData'"
-        Assert-Equal 0 $cmdForceReset.ExitCode "対話PS: setup.ps1 --force-upgrade --reset-config -WhatIf が exit 0 で成功すること (out=$($cmdForceReset.Output))"
+        Assert-Equal 0 $cmdForceReset.ExitCode "対話PS: otokuman-ctl.ps1 --force-upgrade --reset-config -WhatIf が exit 0 で成功すること (out=$($cmdForceReset.Output))"
 
         $cmdUn = Invoke-SetupCommand "--uninstall -WhatIf -InstallDir '$tmpInstall' -DataDir '$tmpData'"
-        Assert-Equal 0 $cmdUn.ExitCode "対話PS: setup.ps1 --uninstall -WhatIf が exit 0 で成功すること (out=$($cmdUn.Output))"
+        Assert-Equal 0 $cmdUn.ExitCode "対話PS: otokuman-ctl.ps1 --uninstall -WhatIf が exit 0 で成功すること (out=$($cmdUn.Output))"
         Assert-True ($cmdUn.Output -notmatch "otokuman アクセス URL") "対話PS: --uninstall でアクセス URL が出ないこと"
     }
 
@@ -464,7 +464,7 @@ ocr:
 timezone: "Asia/Tokyo"
 "@
         $e2eRes = Invoke-SetupCommand "--setup-rapidocr --skip-ollama -SkipService -InstallDir '$e2eInstall' -DataDir '$e2eData'"
-        Assert-Equal 0 $e2eRes.ExitCode "Windows 実機 E2E: setup.ps1 --setup-rapidocr --skip-ollama -SkipService が exit 0 で完了すること (out=$($e2eRes.Output))"
+        Assert-Equal 0 $e2eRes.ExitCode "Windows 実機 E2E: otokuman-ctl.ps1 --setup-rapidocr --skip-ollama -SkipService が exit 0 で完了すること (out=$($e2eRes.Output))"
 
         $portablePy = Join-Path $e2eInstall "python\python.exe"
         $venvPy = Join-Path $e2eInstall "venv\Scripts\python.exe"
@@ -528,7 +528,7 @@ timezone: "Asia/Tokyo"
 
 Write-Host ""
 Write-Host "============================================================"
-Write-Host "setup.ps1 テスト結果: PASS=$($script:Passed) / FAIL=$($script:Failed)"
+Write-Host "otokuman-ctl.ps1 テスト結果: PASS=$($script:Passed) / FAIL=$($script:Failed)"
 Write-Host "============================================================"
 if ($script:Failed -gt 0) {
     Write-Host "失敗項目:" -ForegroundColor Red

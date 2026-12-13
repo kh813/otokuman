@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# scripts/setup.sh
-# otokuman macOS / Linux セットアップ＆ポータブル Python RapidOCR 環境構築スクリプト
-# Go バイナリと同じ INSTALL_DIR 配下にインストール不要のスタンドアロン Python を展開し、
-# INSTALL_DIR/ocr-venv に rapidocr-onnxruntime を自動構築します。
+# otokuman-ctl.sh
+# otokuman macOS / Linux 管理・ポータブル Python RapidOCR 環境構築スクリプト
+# Go バイナリと同じ INSTALL_DIR 配下に専用 venv (INSTALL_DIR/venv) と rapidocr-onnxruntime を自動構築します。
 set -euo pipefail
 
-SCRIPT_VERSION="v0.0.24"
+SCRIPT_VERSION="v0.0.25"
 PY_STANDALONE_TAG="20261211"
 PY_STANDALONE_VER="3.12.16"
 PY_RELEASE_BASE="https://github.com/astral-sh/python-build-standalone/releases/download/${PY_STANDALONE_TAG}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-DEFAULT_INSTALL_DIR="${OTOKUMAN_INSTALL_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+DEFAULT_INSTALL_DIR="${OTOKUMAN_INSTALL_DIR:-$SCRIPT_DIR}"
 DEFAULT_DATA_DIR="${OTOKUMAN_DATA_DIR:-$HOME/.otokuman}"
 
 INSTALL_DIR="$DEFAULT_INSTALL_DIR"
@@ -29,7 +28,7 @@ OCR_MODEL=""
 usage() {
   cat << EOF
 
-otokuman setup.sh ($SCRIPT_VERSION) 有効なオプション一覧 (macOS / Linux):
+otokuman otokuman-ctl.sh ($SCRIPT_VERSION) 有効なオプション一覧 (macOS / Linux):
   --setup-rapidocr        Go バイナリと同じディレクトリにポータブル Python + venv + rapidocr-onnxruntime を導入
   --setup-ocr             Ollama 推奨モデルの設定ガイド・導入
   --ocr-model <名前>      併用する Ollama テキスト分析モデル名を指定 (例: qwen2.5:3b)
@@ -38,7 +37,7 @@ otokuman setup.sh ($SCRIPT_VERSION) 有効なオプション一覧 (macOS / Linu
   --install-dir <パス>    Go バイナリおよびポータブル Python の配置先 (既定: $DEFAULT_INSTALL_DIR)
   --data-dir <パス>       設定・DB・画像ディレクトリ (既定: $DEFAULT_DATA_DIR)
   --status                現在の配置・Python・OCR 設定状態を表示
-  --version               setup.sh と otokuman バイナリのバージョンを表示
+  --version               otokuman-ctl.sh と otokuman バイナリのバージョンを表示
   --dry-run               変更を行わず実行予定内容のみ表示
   --help                  このヘルプを表示
 
@@ -46,7 +45,7 @@ EOF
 }
 
 fail_opt() {
-  printf '【エラー】(setup.sh %s) %s\n' "$SCRIPT_VERSION" "$1" >&2
+  printf '【エラー】(otokuman-ctl.sh %s) %s\n' "$SCRIPT_VERSION" "$1" >&2
   usage >&2
   exit 2
 }
@@ -137,7 +136,7 @@ if [ "$SHOW_HELP" -eq 1 ]; then
 fi
 
 if [ "$SHOW_VERSION" -eq 1 ]; then
-  echo "setup.sh : $SCRIPT_VERSION"
+  echo "otokuman-ctl.sh : $SCRIPT_VERSION"
   if [ -x "$INSTALL_DIR/otokuman" ]; then
     echo "otokuman : $("$INSTALL_DIR/otokuman" version 2>/dev/null || echo '(取得失敗)')"
   else
@@ -147,7 +146,7 @@ if [ "$SHOW_VERSION" -eq 1 ]; then
 fi
 
 if [ "$SHOW_STATUS" -eq 1 ]; then
-  echo "---------------- otokuman 環境状況 (setup.sh $SCRIPT_VERSION) ----------------"
+  echo "---------------- otokuman 環境状況 (otokuman-ctl.sh $SCRIPT_VERSION) ----------------"
   echo "  INSTALL_DIR     : $INSTALL_DIR"
   echo "  DATA_DIR        : $DATA_DIR"
   echo "  ポータブルPython : $([ -x "$INSTALL_DIR/python/bin/python3" ] && echo "導入済 ($INSTALL_DIR/python/bin/python3)" || echo "未導入")"

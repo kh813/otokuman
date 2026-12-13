@@ -7,9 +7,9 @@ import (
 )
 
 func TestSetupPS1SafetyInvariants(t *testing.T) {
-	raw, err := os.ReadFile("setup.ps1")
+	raw, err := os.ReadFile("../otokuman-ctl.ps1")
 	if err != nil {
-		t.Fatalf("failed to read scripts/setup.ps1: %v", err)
+		t.Fatalf("failed to read otokuman-ctl.ps1: %v", err)
 	}
 	content := string(raw)
 
@@ -65,7 +65,7 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 	}
 	for _, tok := range requiredTokens {
 		if !strings.Contains(content, tok) {
-			t.Errorf("scripts/setup.ps1 missing required invariant token: %q", tok)
+			t.Errorf("otokuman-ctl.ps1 missing required invariant token: %q", tok)
 		}
 	}
 
@@ -78,12 +78,12 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 	}
 	for _, bad := range forbiddenPatterns {
 		if strings.Contains(strings.ToLower(content), strings.ToLower(bad)) {
-			t.Errorf("scripts/setup.ps1 must NOT uninstall shared dependency (%q)", bad)
+			t.Errorf("otokuman-ctl.ps1 must NOT uninstall shared dependency (%q)", bad)
 		}
 	}
 
 	// Ensure PowerShell scripts carry UTF-8 BOM so Windows PowerShell 5.1 never garbles Japanese strings
-	for _, psFile := range []string{"setup.ps1", "setup.Tests.ps1", "verify.ps1"} {
+	for _, psFile := range []string{"../otokuman-ctl.ps1", "setup.Tests.ps1", "verify.ps1"} {
 		b, err := os.ReadFile(psFile)
 		if err != nil {
 			t.Fatalf("failed to read %s: %v", psFile, err)

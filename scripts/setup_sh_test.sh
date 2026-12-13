@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/setup_sh_test.sh
-# End-to-end & CLI argument test suite for scripts/setup.sh (macOS & Linux)
+# End-to-end & CLI argument test suite for otokuman-ctl.sh (macOS & Linux)
 # Verifies:
 #   1. Invalid options / typos / conflicting flags are strictly rejected (exit 2)
 #   2. --help / --version / --status / --dry-run work cleanly
@@ -12,7 +12,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SETUP_SH="$SCRIPT_DIR/setup.sh"
+SETUP_SH="$REPO_ROOT/otokuman-ctl.sh"
 OTOKUMAN_BIN="${1:-$REPO_ROOT/bin/otokuman}"
 
 PASSED=0
@@ -64,12 +64,12 @@ run_expect_nonzero() {
 }
 
 echo "============================================================"
-echo "setup.sh 自動テストスイートを開始します ($(uname -s)/$(uname -m))"
+echo "otokuman-ctl.sh 自動テストスイートを開始します ($(uname -s)/$(uname -m))"
 echo "対象: $SETUP_SH"
 echo "============================================================"
 
 if [ ! -f "$SETUP_SH" ]; then
-  fail "scripts/setup.sh が存在しません"
+  fail "otokuman-ctl.sh が存在しません"
   exit 1
 fi
 bash -n "$SETUP_SH" && pass "bash -n 構文チェック" || fail "bash -n 構文エラー"
@@ -96,7 +96,7 @@ HELP_OUT="$("$SETUP_SH" --help 2>&1)"
 assert_contains "$HELP_OUT" "--setup-rapidocr" "--help に --setup-rapidocr の説明があること"
 
 VER_OUT="$("$SETUP_SH" --version --install-dir "$TMP_INSTALL" --data-dir "$TMP_DATA" 2>&1)"
-assert_contains "$VER_OUT" "setup.sh" "--version が setup.sh バージョンを表示すること"
+assert_contains "$VER_OUT" "otokuman-ctl.sh" "--version が otokuman-ctl.sh バージョンを表示すること"
 
 STATUS_OUT="$("$SETUP_SH" --status --install-dir "$TMP_INSTALL" --data-dir "$TMP_DATA" 2>&1)"
 assert_contains "$STATUS_OUT" "INSTALL_DIR" "--status が環境情報を表示すること"
@@ -116,7 +116,7 @@ if [ -x "$OTOKUMAN_BIN" ]; then
   chmod +x "$TMP_INSTALL/otokuman"
 fi
 
-# Seed a minimal config.yaml so setup.sh updates it
+# Seed a minimal config.yaml so otokuman-ctl.sh updates it
 cat > "$TMP_DATA/config.yaml" << 'EOF'
 server:
   listen: "127.0.0.1:18080"
@@ -132,7 +132,7 @@ EOF
 
 E2E_OUT="$("$SETUP_SH" --setup-rapidocr --skip-ollama --skip-service --install-dir "$TMP_INSTALL" --data-dir "$TMP_DATA" 2>&1)" || {
   echo "$E2E_OUT" >&2
-  fail "setup.sh --setup-rapidocr 実機 E2E が失敗しました"
+  fail "otokuman-ctl.sh --setup-rapidocr 実機 E2E が失敗しました"
 }
 
 # Verify venv exists inside INSTALL_DIR/venv/bin/python3 (same directory as Go binary!)
@@ -222,12 +222,12 @@ timezone: Asia/Tokyo
 EOF
   "$SETUP_SH" --setup-rapidocr --skip-ollama --skip-service --install-dir "$TMP_INSTALL" --data-dir "$TMP_DATA_4SP" >/dev/null 2>&1
   GO_CHK_BROKEN="$(OTOKUMAN_INSTALL_DIR="$TMP_INSTALL" OTOKUMAN_DATA_DIR="$TMP_DATA_4SP" "$TMP_INSTALL/otokuman" check 2>&1)" || true
-  assert_contains "$GO_CHK_BROKEN" "[OK] OCR" "不整合インデントの config.yaml も setup.sh が自動修復し otokuman check が [OK] OCR を返すこと"
+  assert_contains "$GO_CHK_BROKEN" "[OK] OCR" "不整合インデントの config.yaml も otokuman-ctl.sh が自動修復し otokuman check が [OK] OCR を返すこと"
 fi
 
 echo ""
 echo "============================================================"
-echo "setup.sh テスト結果: PASS=$PASSED / FAIL=$FAILED"
+echo "otokuman-ctl.sh テスト結果: PASS=$PASSED / FAIL=$FAILED"
 echo "============================================================"
 if [ "$FAILED" -gt 0 ]; then
   for f in "${FAILURES[@]}"; do

@@ -47,28 +47,28 @@ jobs:
           make cross-build VERSION="${GITHUB_REF_NAME}" COMMIT="${GITHUB_SHA::7}" UPDATE_REPO="${GITHUB_REPOSITORY}" UPDATE_PUBKEY="${UPDATE_PUBKEY}"
           mkdir -p release_assets
 
-          mkdir -p pkg_win/scripts
+          mkdir -p pkg_win
           cp dist/otokuman-win-x64.exe pkg_win/otokuman.exe
           cp dist/updater-win-x64.exe pkg_win/updater.exe
-          cp scripts/setup.ps1 pkg_win/scripts/setup.ps1
+          cp otokuman-ctl.ps1 pkg_win/otokuman-ctl.ps1
           cp config.yaml.example pkg_win/config.yaml.example
           cp README.md pkg_win/README.md
           (cd pkg_win && zip -r ../release_assets/otokuman-win-x64.zip .)
 
-          mkdir -p pkg_mac/scripts
+          mkdir -p pkg_mac
           cp dist/otokuman-mac-arm64 pkg_mac/otokuman
           cp dist/updater-mac-arm64 pkg_mac/updater
-          cp scripts/setup.sh pkg_mac/scripts/setup.sh
-          chmod +x pkg_mac/scripts/setup.sh
+          cp otokuman-ctl.sh pkg_mac/otokuman-ctl.sh
+          chmod +x pkg_mac/otokuman-ctl.sh
           cp config.yaml.example pkg_mac/config.yaml.example
           cp README.md pkg_mac/README.md
           (cd pkg_mac && zip -r ../release_assets/otokuman-mac-arm64.zip .)
 
-          mkdir -p pkg_linux/scripts
+          mkdir -p pkg_linux
           cp dist/otokuman-linux-x64 pkg_linux/otokuman
           cp dist/updater-linux-x64 pkg_linux/updater
-          cp scripts/setup.sh pkg_linux/scripts/setup.sh
-          chmod +x pkg_linux/scripts/setup.sh
+          cp otokuman-ctl.sh pkg_linux/otokuman-ctl.sh
+          chmod +x pkg_linux/otokuman-ctl.sh
           cp config.yaml.example pkg_linux/config.yaml.example
           cp README.md pkg_linux/README.md
           (cd pkg_linux && zip -r ../release_assets/otokuman-linux-x64.zip .)
@@ -118,7 +118,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           Expand-Archive -Path .\release_assets\otokuman-win-x64.zip -DestinationPath .\smoke_win -Force
-          if (-not (Test-Path .\smoke_win\scripts\setup.ps1)) { throw "scripts/setup.ps1 missing from Windows ZIP" }
+          if (-not (Test-Path .\smoke_win\otokuman-ctl.ps1)) { throw "otokuman-ctl.ps1 missing from Windows ZIP root" }
+          if (Test-Path .\smoke_win\scripts) { throw "unexpected scripts/ folder present in Windows ZIP" }
           if (-not (Test-Path .\smoke_win\config.yaml.example)) { throw "config.yaml.example missing from Windows ZIP" }
           $env:OTOKUMAN_DATA_DIR = Join-Path $env:RUNNER_TEMP "otokuman-smoke-data"
           & .\smoke_win\otokuman.exe version

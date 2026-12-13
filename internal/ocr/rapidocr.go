@@ -245,6 +245,13 @@ func (p *RapidOCRProvider) CheckReady(ctx context.Context) (bool, string) {
 	return ok, msg
 }
 
+func ctlRapidOCRHint() string {
+	if runtime.GOOS == "windows" {
+		return `.\otokuman-ctl.ps1 --setup-rapidocr`
+	}
+	return `./otokuman-ctl.sh --setup-rapidocr`
+}
+
 func (p *RapidOCRProvider) runCheck(ctx context.Context) (bool, string) {
 	pyBin := p.resolvePythonBin()
 	if pyBin == "" {
@@ -252,7 +259,7 @@ func (p *RapidOCRProvider) runCheck(ctx context.Context) (bool, string) {
 		if cands := p.candidatePaths(); len(cands) > 0 {
 			hint = fmt.Sprintf(" (期待パス例: %s)", cands[0])
 		}
-		return false, "Python が見つかりません" + hint + " — setup.ps1 --setup-rapidocr を実行してください"
+		return false, "Python が見つかりません" + hint + " — " + ctlRapidOCRHint() + " を実行してください"
 	}
 
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -286,7 +293,7 @@ func (p *RapidOCRProvider) runCheck(ctx context.Context) (bool, string) {
 		return true, fmt.Sprintf("利用可能 (%s / ルール解析)", engine)
 	}
 	if resp.Error != "" {
-		return false, resp.Error + "（setup.ps1 --setup-rapidocr を実行してください）"
+		return false, resp.Error + "（" + ctlRapidOCRHint() + " を実行してください）"
 	}
 	if err != nil {
 		errSnippet := strings.TrimSpace(stderr.String())
@@ -426,7 +433,7 @@ func (p *RapidOCRProvider) analyzeTextWithOllama(ctx context.Context, ocrText st
 func (p *RapidOCRProvider) Extract(ctx context.Context, jpegBytes []byte, categories []string) (*RawExtraction, string, error) {
 	pyBin := p.resolvePythonBin()
 	if pyBin == "" {
-		return nil, "rapidocr-onnxruntime", fmt.Errorf("Python が見つかりません（setup.ps1 --setup-rapidocr を実行してください）")
+		return nil, "rapidocr-onnxruntime", fmt.Errorf("Python が見つかりません（%s を実行してください）", ctlRapidOCRHint())
 	}
 
 	tmpFile, err := os.CreateTemp("", "otokuman-ocr-*.jpg")
