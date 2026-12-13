@@ -51,10 +51,23 @@ Invoke-Checked "otokuman.exe version" { & .\bin\otokuman.exe version }
 Invoke-Checked "otokuman.exe selftest" { & .\bin\otokuman.exe selftest }
 Invoke-Checked "updater.exe version" { & .\bin\updater.exe version }
 
-Write-Host "==> 7. PowerShell 5.1 syntax parse check on scripts/setup.ps1"
+Write-Host "==> 7. PowerShell 5.1 syntax parse & invalid-option rejection check on scripts/setup.ps1"
 if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
     Invoke-Checked "PS 5.1 parse setup.ps1" {
         powershell.exe -NoProfile -Command '$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path .\scripts\setup.ps1), [ref]$null, [ref]$errs); if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }'
+    }
+    Write-Host "==> Checking setup.ps1 rejects invalid options and stray args"
+    foreach ($badArg in @("-InvalidOption", "--invalid-opt", "strayarg")) {
+        $prevEAP = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $false }
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 $badArg 2>&1
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $prevEAP
+        if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $true }
+        if ($code -eq 0) {
+            throw "setup.ps1 が無効なオプション '$badArg' で終了コード 0 を返しました: $out"
+        }
     }
 }
 

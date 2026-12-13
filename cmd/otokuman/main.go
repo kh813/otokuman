@@ -39,29 +39,70 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+func parseFlagsStrict(fs *flag.FlagSet, args []string) int {
+	var errBuf strings.Builder
+	fs.SetOutput(&errBuf)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printUsage()
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "【エラー】無効なオプションが指定されました (%s): %v\n", fs.Name(), err)
+		fmt.Fprintln(os.Stderr, "正しい使い方を確認してください（otokuman help）。")
+		printUsage()
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "【エラー】不明な引数が指定されました (%s): %s\n", fs.Name(), strings.Join(fs.Args(), " "))
+		fmt.Fprintln(os.Stderr, "正しい使い方を確認してください（otokuman help）。")
+		printUsage()
+		return 2
+	}
+	return -1 // continue execution
+}
+
 func run(args []string) int {
 	cmd := "serve"
 	var subArgs []string
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		cmd = args[0]
-		subArgs = args[1:]
-	} else {
-		subArgs = args
+	if len(args) > 0 {
+		switch args[0] {
+		case "-v", "--version", "version":
+			cmd = "version"
+			subArgs = args[1:]
+		case "-h", "--help", "help":
+			cmd = "help"
+			subArgs = args[1:]
+		default:
+			if !strings.HasPrefix(args[0], "-") {
+				cmd = args[0]
+				subArgs = args[1:]
+			} else {
+				subArgs = args
+			}
+		}
 	}
 
 	switch cmd {
-	case "version", "-v", "--version":
+	case "version":
+		fs := flag.NewFlagSet("version", flag.ContinueOnError)
+		if code := parseFlagsStrict(fs, subArgs); code >= 0 {
+			return code
+		}
 		fmt.Println(version.String())
 		return 0
-	case "help", "-h", "--help":
+	case "help":
+		fs := flag.NewFlagSet("help", flag.ContinueOnError)
+		if code := parseFlagsStrict(fs, subArgs); code >= 0 {
+			return code
+		}
 		printUsage()
 		return 0
 	case "serve":
 		return runServe(subArgs)
 	case "check":
-		return runCheck()
+		return runCheck(subArgs)
 	case "backup":
-		return runBackup()
+		return runBackup(subArgs)
 	case "selftest":
 		return runSelfTest(subArgs)
 	case "update", "upgrade":
@@ -71,7 +112,7 @@ func run(args []string) int {
 	case "uninstall":
 		return runServiceControl("uninstall", subArgs)
 	default:
-		fmt.Fprintf(os.Stderr, "不明なサブコマンドです: %s\n", cmd)
+		fmt.Fprintf(os.Stderr, "【エラー】不明なサブコマンドです: %s\n", cmd)
 		printUsage()
 		return 2
 	}
@@ -79,9 +120,9 @@ func run(args []string) int {
 
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	devNoAuth := fs.Bool("dev-no-auth", false, "開発専用: 127.0.0.1 待ち受け時に auth.mode=none を許可する")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	devNoAuth := fs.Bool("dev-no-auth", false, "互換用オプション（既定で auth.mode=none はそのまま起動できます）")
+	if code := parseFlagsStrict(fs, args); code >= 0 {
+		return code
 	}
 	allowNoAuth := *devNoAuth || os.Getenv("OTOKUMAN_DEV_NO_AUTH") == "1"
 
@@ -334,7 +375,11 @@ func (p *webappProgram) runServer(ctx context.Context) error {
 	}
 }
 
-func runCheck() int {
+func runCheck(args []string) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	if code := parseFlagsStrict(fs, args); code >= 0 {
+		return code
+	}
 	layout, err := paths.Resolve()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "パス解決エラー: %v\n", err)
@@ -353,7 +398,11 @@ func runCheck() int {
 	return 0
 }
 
-func runBackup() int {
+func runBackup(args []string) int {
+	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
+	if code := parseFlagsStrict(fs, args); code >= 0 {
+		return code
+	}
 	ctx := context.Background()
 	clk := clock.NewReal()
 	layout, err := paths.Resolve()
@@ -397,8 +446,8 @@ func runBackup() int {
 func runSelfTest(args []string) int {
 	fs := flag.NewFlagSet("selftest", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "検証する config.yaml のパス（任意）")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	if code := parseFlagsStrict(fs, args); code >= 0 {
+		return code
 	}
 	if err := updater.RunSelfTest(context.Background(), *cfgPath); err != nil {
 		fmt.Fprintf(os.Stderr, "selftest 失敗: %v\n", err)
@@ -411,8 +460,8 @@ func runSelfTest(args []string) int {
 func runUpdate(args []string) int {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	checkOnly := fs.Bool("check", false, "最新版の有無のみ確認する")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	if code := parseFlagsStrict(fs, args); code >= 0 {
+		return code
 	}
 	ctx := context.Background()
 	clk := clock.NewReal()
@@ -473,8 +522,8 @@ func newWebappServiceConfig(userName string) *service.Config {
 func runServiceControl(action string, args []string) int {
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	userName := fs.String("user", "", "サービス実行アカウント（任意）")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	if code := parseFlagsStrict(fs, args); code >= 0 {
+		return code
 	}
 	prg := &webappProgram{}
 	svc, err := service.New(prg, newWebappServiceConfig(*userName))

@@ -9,7 +9,7 @@
     - Ollama・取得済みモデル・cloudflared・Cloudflare Tunnel 自体は共有利用のため自動削除しません。
 #>
 
-[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
+[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium', PositionalBinding = $false)]
 param(
     [switch]$Uninstall,
     [switch]$KeepData,
@@ -28,11 +28,41 @@ param(
     [string]$OllamaModelsDir = "$env:ProgramData\otokuman-ollama-models",
     [string]$BinarySourceDir = "",
     [switch]$SkipOllama,
-    [switch]$ForcePurgeConfirm
+    [switch]$ForcePurgeConfirm,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$UnknownArgs
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+function Show-SetupUsage {
+    Write-Host ""
+    Write-Host "有効なオプション一覧 (setup.ps1):" -ForegroundColor Yellow
+    Write-Host "  (オプションなし)        新規導入 / 修復（既存データは保持）"
+    Write-Host "  -ForceUpgrade           GitHub Releases から最新版を強制取得・検証して更新"
+    Write-Host "  -ResetConfig            config.yaml を最新の config.yaml.example で上書き"
+    Write-Host "  -SetupOcr               PC スペック診断とおすすめ OCR モデルの自動セットアップ"
+    Write-Host "  -OcrModel <名前>        使用する Ollama モデル名を手動指定"
+    Write-Host "  -TargetVersion <タグ>   -ForceUpgrade 時の対象バージョンを指定 (例: v0.0.12)"
+    Write-Host "  -SkipOllama             Ollama 導入・OCR 設定をスキップ"
+    Write-Host "  -Uninstall              アプリ専用サービスと実行ファイルを解除（データは保持）"
+    Write-Host "  -KeepData               -Uninstall 時にデータ保持を明示"
+    Write-Host "  -PurgeData              -Uninstall 時に確認後 DATA_DIR も削除"
+    Write-Host "  -WhatIf                 変更せず実行内容のみ事前確認"
+    Write-Host ""
+}
+
+function Fail-InvalidOption {
+    param([string]$Reason)
+    Write-Host "【エラー】$Reason" -ForegroundColor Red
+    Show-SetupUsage
+    exit 2
+}
+
+if ($UnknownArgs -and $UnknownArgs.Count -gt 0) {
+    Fail-InvalidOption ("無効なオプションまたは不明な引数が指定されました: " + ($UnknownArgs -join " "))
+}
 
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
@@ -42,13 +72,25 @@ $FirewallRuleName = "otokuman-allow-lan-8080"
 $LegacyBlockFirewallRule = "otokuman-block-external-8080"
 
 if ($KeepData -and $PurgeData) {
-    throw "-KeepData と -PurgeData は同時に指定できません。"
+    Fail-InvalidOption "-KeepData と -PurgeData は同時に指定できません。"
 }
 if ($PurgeData -and -not $Uninstall) {
-    throw "-PurgeData は -Uninstall と併用してください。"
+    Fail-InvalidOption "-PurgeData は -Uninstall と併用してください。"
 }
 if ($ForceUpgrade -and $Uninstall) {
-    throw "-ForceUpgrade と -Uninstall は同時に指定できません。"
+    Fail-InvalidOption "-ForceUpgrade と -Uninstall は同時に指定できません。"
+}
+if ($ResetConfig -and $Uninstall) {
+    Fail-InvalidOption "-ResetConfig と -Uninstall は同時に指定できません。"
+}
+if (($SetupOcr -or $OcrModel) -and $Uninstall) {
+    Fail-InvalidOption "-SetupOcr / -OcrModel と -Uninstall は同時に指定できません。"
+}
+if ($SkipOllama -and ($SetupOcr -or $OcrModel)) {
+    Fail-InvalidOption "-SkipOllama と -SetupOcr / -OcrModel は同時に指定できません。"
+}
+if ($TargetVersion -and -not $ForceUpgrade) {
+    Fail-InvalidOption "-TargetVersion は -ForceUpgrade と併用してください。"
 }
 
 # 1. Administrator privilege & OS version check

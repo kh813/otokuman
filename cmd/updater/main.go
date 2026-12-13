@@ -29,8 +29,14 @@ func main() {
 
 func run(args []string) int {
 	cmd := "serve"
+	var subArgs []string
 	if len(args) > 0 {
 		cmd = args[0]
+		subArgs = args[1:]
+	}
+	if len(subArgs) > 0 {
+		fmt.Fprintf(os.Stderr, "【エラー】updater のサブコマンド %q に不明なオプション/引数が指定されました: %v\n", cmd, subArgs)
+		return 2
 	}
 	switch cmd {
 	case "version", "-v", "--version":

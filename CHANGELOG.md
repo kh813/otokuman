@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.0.12 (2026-12-13)
+
+- `otokuman.exe` / `updater.exe` 全サブコマンドで無効なオプション・余分な引数を厳格に拒否し、日本語エラーと正しい使い方を表示して停止（終了コード 2）するよう修正
+- `scripts/setup.ps1` に `PositionalBinding = $false` と `ValueFromRemainingArguments` チェックを追加し、無効なオプション・スペルミス・不正な組み合わせを赤字の日本語アラートで即座に停止するよう修正（Windows CI で検証済み）
+
 ## v0.0.11 (2026-12-13)
 
 - Web 管理画面（設定画面）から Ollama に導入済みのモデル一覧を取得・選択し、サービス再起動なしで即時反映＆`config.yaml` へ保存できる機能を追加 (`GET /api/ocr/models`, `PUT /api/ocr/model`)
