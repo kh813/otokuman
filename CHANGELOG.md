@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.0.13 (2026-12-13)
+
+- `scripts/setup.ps1` にサービス管理オプションを追加:
+  - `-Restart` (`--restart`): サービスおよび手動起動プロセスを整理したうえで `otokuman` / `otokuman-updater` を再起動し、`/healthz`（稼働バージョン）とアクセス URL を表示
+  - `-Start` (`--start`): サービスを起動
+  - `-Stop` (`--stop`): サービスおよび手動起動プロセスを停止
+  - `-Status` (`--status`): サービス状態・稼働プロセス・稼働バージョン・OCR 状態・アクセス URL を表示（一般権限でも実行可能）
+- `-ForceUpgrade`・`-SetupOcr`・通常セットアップ完了時のサービス再起動を共通ヘルパー (`Stop-OtokumanRuntime` / `Restart-OtokumanServices`) に統一し、停止完了待機・未登録サービスの自動登録・最大 12 秒の `/healthz` バージョン検証を自動化
+
 ## v0.0.12 (2026-12-13)
 
 - `otokuman.exe` / `updater.exe` 全サブコマンドで無効なオプション・余分な引数を厳格に拒否し、日本語エラーと正しい使い方を表示して停止（終了コード 2）するよう修正
