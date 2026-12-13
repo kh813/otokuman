@@ -108,12 +108,17 @@ jobs:
       - name: Extract and smoke-test Windows distribution ZIP
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           Expand-Archive -Path .\release_assets\otokuman-win-x64.zip -DestinationPath .\smoke_win -Force
           if (-not (Test-Path .\smoke_win\scripts\setup.ps1)) { throw "scripts/setup.ps1 missing from Windows ZIP" }
           $env:OTOKUMAN_DATA_DIR = Join-Path $env:RUNNER_TEMP "otokuman-smoke-data"
           & .\smoke_win\otokuman.exe version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\smoke_win\otokuman.exe selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\smoke_win\updater.exe version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   publish-release:
     needs: [build-and-draft, windows-artifact-smoke]

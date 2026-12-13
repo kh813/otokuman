@@ -4,11 +4,23 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"otokuman/internal/clock"
 )
+
+func TestBuildDSNWindowsDrivePath(t *testing.T) {
+	dsn := buildDSN("C:/ProgramData/otokuman/app_data.db")
+	if !strings.HasPrefix(dsn, "file:///C:/ProgramData/otokuman/app_data.db?") {
+		t.Fatalf("Windows DSN has invalid URI authority: %q", dsn)
+	}
+	unixDSN := buildDSN("/var/lib/otokuman/app_data.db")
+	if !strings.HasPrefix(unixDSN, "file:///var/lib/otokuman/app_data.db?") {
+		t.Fatalf("Unix DSN unexpected: %q", unixDSN)
+	}
+}
 
 func TestOpenPragmasAndMigrations(t *testing.T) {
 	ctx := context.Background()

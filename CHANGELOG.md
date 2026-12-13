@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.0.3 (2026-12-13)
+
+- Windows のドライブレター付きパス (`C:\...`) で SQLite URI が `file://C:/...` となり `invalid uri authority: C:` エラーになる不具合を修正 (`file:///C:/...` 形式へ正規化)
+- `scripts/verify.ps1` およびリリーススモーク検証でネイティブコマンドの終了コードを厳格に検査するよう修正
+
 ## v0.0.2 (2026-12-13)
 
 - `otokuman-win-x64.zip` に `scripts/setup.ps1` を同梱

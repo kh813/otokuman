@@ -71,12 +71,20 @@ func Open(dbPath string) (*DB, error) {
 	}, nil
 }
 
-func buildDSN(dbPath string) string {
-	// Convert to forward slashes for URI compatibility on Windows too.
+func toFileURIPath(dbPath string) string {
+	// Convert to forward slashes and ensure a leading slash so Windows drive letters
+	// (e.g. C:\ProgramData\...) become file:///C:/... instead of invalid authority file://C:/...
 	slashed := filepath.ToSlash(dbPath)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return slashed
+}
+
+func buildDSN(dbPath string) string {
 	u := url.URL{
 		Scheme: "file",
-		Path:   slashed,
+		Path:   toFileURIPath(dbPath),
 	}
 	q := u.Query()
 	q.Add("_pragma", "foreign_keys(1)")
@@ -89,10 +97,9 @@ func buildDSN(dbPath string) string {
 
 // OpenReadOnly opens a standalone SQLite snapshot strictly read-only without modifying headers or creating WAL files.
 func OpenReadOnly(dbPath string) (*DB, error) {
-	slashed := filepath.ToSlash(dbPath)
 	u := url.URL{
 		Scheme: "file",
-		Path:   slashed,
+		Path:   toFileURIPath(dbPath),
 	}
 	q := u.Query()
 	q.Add("mode", "ro")
