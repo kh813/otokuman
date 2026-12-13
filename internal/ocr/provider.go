@@ -39,6 +39,9 @@ type ModelManager interface {
 
 // NewProvider constructs the configured local OCRProvider, rejecting any non-loopback base_url.
 func NewProvider(cfg config.OCRConfig, httpClient *http.Client) (Provider, error) {
+	if cfg.Provider == "rapidocr" {
+		return NewRapidOCRProvider(cfg), nil
+	}
 	if err := config.ValidateLoopbackURL(cfg.BaseURL); err != nil {
 		return nil, fmt.Errorf("OCR プロバイダの初期化を拒否しました: %w", err)
 	}

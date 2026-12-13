@@ -40,6 +40,7 @@ type OCRConfig struct {
 	Provider      string `yaml:"provider"`
 	BaseURL       string `yaml:"base_url"`
 	Model         string `yaml:"model"`
+	PythonBin     string `yaml:"python_bin,omitempty"`
 	TimeoutSec    int    `yaml:"timeout_sec"`
 	MaxImagePx    int    `yaml:"max_image_px"`
 	KeepAlive     string `yaml:"keep_alive"`
@@ -293,11 +294,13 @@ func (c *Config) Validate(opts ValidateOptions) error {
 	// 3. OCR validation (loopback-only to prevent external OCR leakage)
 	switch c.OCR.Provider {
 	case "ollama", "openai_compat":
+		if err := ValidateLoopbackURL(c.OCR.BaseURL); err != nil {
+			return fmt.Errorf("ocr.base_url が不正です: %w", err)
+		}
+	case "rapidocr":
+		// Local Python subprocess (RapidOCR ONNX): no external HTTP endpoint needed.
 	default:
-		return fmt.Errorf("ocr.provider が不正です (%q): ollama または openai_compat を指定してください", c.OCR.Provider)
-	}
-	if err := ValidateLoopbackURL(c.OCR.BaseURL); err != nil {
-		return fmt.Errorf("ocr.base_url が不正です: %w", err)
+		return fmt.Errorf("ocr.provider が不正です (%q): rapidocr, ollama, openai_compat のいずれかを指定してください", c.OCR.Provider)
 	}
 	if c.OCR.TimeoutSec <= 0 || c.OCR.TimeoutSec > 600 {
 		return fmt.Errorf("ocr.timeout_sec は 1〜600 秒の範囲で指定してください: %d", c.OCR.TimeoutSec)

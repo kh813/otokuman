@@ -25,6 +25,8 @@ param(
     [switch]$ResetConfig,
     [Alias('-setup-ocr', 'setup-ocr')]
     [switch]$SetupOcr,
+    [Alias('-setup-rapidocr', 'setup-rapidocr')]
+    [switch]$SetupRapidOcr,
     [Alias('-restart')]
     [switch]$Restart,
     [Alias('-start')]
@@ -53,7 +55,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.18"
+$ScriptVersion = "v0.0.19"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -72,7 +74,8 @@ function Show-SetupUsage {
     Write-Host "  -Stop                   otokuman / otokuman-updater サービスおよび手動プロセスを停止 (別名: stop)"
     Write-Host "  -Status                 サービス状態・稼働プロセス・稼働バージョン・URL を表示 (別名: status / 一般権限可)"
     Write-Host "  -ResetConfig            config.yaml を最新の config.yaml.example で上書き"
-    Write-Host "  -SetupOcr               PC スペック診断とおすすめ OCR モデルの自動セットアップ (別名: setup-ocr)"
+    Write-Host "  -SetupRapidOcr          Python RapidOCR (約50MB・1〜3秒で高速文字起こし) を自動導入・設定 (別名: --setup-rapidocr)"
+    Write-Host "  -SetupOcr               PC スペック診断とおすすめ Ollama OCR モデルの自動セットアップ (別名: setup-ocr)"
     Write-Host "  -OcrModel <名前>        使用する Ollama モデル名を手動指定"
     Write-Host "  -TargetVersion <タグ>   -ForceUpgrade 時の対象バージョンを指定 (例: v0.0.15)"
     Write-Host "  -SkipOllama             Ollama 導入・OCR 設定をスキップ"
@@ -98,17 +101,18 @@ function Resolve-SetupArguments {
     param([string[]]$RemainingArgs)
 
     $result = [PSCustomObject]@{
-        Uninstall    = [bool]$Uninstall
-        Upgrade      = [bool]$Upgrade
-        ForceUpgrade = [bool]$ForceUpgrade
-        SetupOcr     = [bool]$SetupOcr
-        Restart      = [bool]$Restart
-        Start        = [bool]$Start
-        Stop         = [bool]$Stop
-        Status       = [bool]$Status
-        Help         = [bool]$Help
-        Version      = [bool]$Version
-        Error        = ""
+        Uninstall     = [bool]$Uninstall
+        Upgrade       = [bool]$Upgrade
+        ForceUpgrade  = [bool]$ForceUpgrade
+        SetupOcr      = [bool]$SetupOcr
+        SetupRapidOcr = [bool]$SetupRapidOcr
+        Restart       = [bool]$Restart
+        Start         = [bool]$Start
+        Stop          = [bool]$Stop
+        Status        = [bool]$Status
+        Help          = [bool]$Help
+        Version       = [bool]$Version
+        Error         = ""
     }
 
     if ($RemainingArgs -and $RemainingArgs.Count -gt 0) {
@@ -132,8 +136,10 @@ function Resolve-SetupArguments {
             "--stop"          { $result.Stop = $true }
             "status"          { $result.Status = $true }
             "--status"        { $result.Status = $true }
-            "setup-ocr"       { $result.SetupOcr = $true }
-            "--setup-ocr"     { $result.SetupOcr = $true }
+            "setup-ocr"        { $result.SetupOcr = $true }
+            "--setup-ocr"      { $result.SetupOcr = $true }
+            "setup-rapidocr"   { $result.SetupRapidOcr = $true }
+            "--setup-rapidocr" { $result.SetupRapidOcr = $true }
             "help"            { $result.Help = $true }
             "--help"          { $result.Help = $true }
             "version"         { $result.Version = $true }
@@ -179,8 +185,12 @@ function Resolve-SetupArguments {
         $result.Error = "-Stop / -Status と -Upgrade / -ForceUpgrade は同時に指定できません。"
         return $result
     }
-    if (($result.Stop -or $result.Status) -and ($result.SetupOcr -or $OcrModel)) {
-        $result.Error = "-Stop / -Status と -SetupOcr / -OcrModel は同時に指定できません。"
+    if (($result.Stop -or $result.Status) -and ($result.SetupOcr -or $result.SetupRapidOcr -or $OcrModel)) {
+        $result.Error = "-Stop / -Status と -SetupOcr / -SetupRapidOcr / -OcrModel は同時に指定できません。"
+        return $result
+    }
+    if ($result.SetupRapidOcr -and ($result.SetupOcr -or $OcrModel)) {
+        $result.Error = "-SetupRapidOcr と -SetupOcr / -OcrModel は同時に指定できません（どちらか一方を選んでください）。"
         return $result
     }
     if (($result.Stop -or $result.Status) -and $ResetConfig) {
@@ -191,8 +201,8 @@ function Resolve-SetupArguments {
         $result.Error = "-ResetConfig と -Uninstall は同時に指定できません。"
         return $result
     }
-    if (($result.SetupOcr -or $OcrModel) -and $result.Uninstall) {
-        $result.Error = "-SetupOcr / -OcrModel と -Uninstall は同時に指定できません。"
+    if (($result.SetupOcr -or $result.SetupRapidOcr -or $OcrModel) -and $result.Uninstall) {
+        $result.Error = "-SetupOcr / -SetupRapidOcr / -OcrModel と -Uninstall は同時に指定できません。"
         return $result
     }
     if ($SkipOllama -and ($result.SetupOcr -or $OcrModel)) {
@@ -1073,6 +1083,163 @@ function Invoke-OcrAutoSetup {
     }
 }
 
+function Find-SystemPythonExe {
+    # 1. Official Python Launcher (py.exe -3)
+    $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
+    if ($pyLauncher) {
+        try {
+            $resolvedPy = (& $pyLauncher.Source -3 -c "import sys; print(sys.executable)" 2>$null | Out-String).Trim()
+            if ($resolvedPy -and (Test-Path $resolvedPy) -and ($resolvedPy -notmatch 'WindowsApps')) {
+                return $resolvedPy
+            }
+        } catch {}
+    }
+
+    # 2. python / python3 on PATH (explicitly ignore Microsoft Store stub under WindowsApps)
+    foreach ($cmdName in @("python.exe", "python3.exe")) {
+        $cmd = Get-Command $cmdName -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source) -and ($cmd.Source -notmatch 'WindowsApps')) {
+            return $cmd.Source
+        }
+    }
+
+    # 3. Standard machine/user install locations
+    $dirs = @(
+        "$env:ProgramFiles\Python312",
+        "$env:ProgramFiles\Python311",
+        "$env:ProgramFiles\Python313",
+        "$env:ProgramFiles\Python310",
+        "$env:LOCALAPPDATA\Programs\Python\Python312",
+        "$env:LOCALAPPDATA\Programs\Python\Python311",
+        "$env:LOCALAPPDATA\Programs\Python\Python313",
+        "$env:LOCALAPPDATA\Programs\Python\Python310"
+    )
+    foreach ($d in $dirs) {
+        $cand = Join-Path $d "python.exe"
+        if (Test-Path $cand) {
+            return $cand
+        }
+    }
+    return $null
+}
+
+function Set-ConfigOcrProvider {
+    param([string]$CfgPath, [string]$ProviderName, [string]$PythonBinPath = "")
+    if (-not (Test-Path $CfgPath)) { return $false }
+    $lines = @(Get-Content -Path $CfgPath -Encoding UTF8)
+    $out = New-Object System.Collections.Generic.List[string]
+    $inOcr = $false
+    $foundOcr = $false
+    $setProv = $false
+    $setPy = [string]::IsNullOrWhiteSpace($PythonBinPath)
+    $pyYamlVal = "'" + ($PythonBinPath -replace "'", "''") + "'"
+
+    foreach ($line in $lines) {
+        if ($line -match '^[A-Za-z0-9_]+:') {
+            if ($inOcr) {
+                if (-not $setProv) { $out.Add("  provider: $ProviderName"); $setProv = $true }
+                if (-not $setPy) { $out.Add("  python_bin: $pyYamlVal"); $setPy = $true }
+            }
+            $inOcr = ($line -match '^ocr:\s*$')
+            if ($inOcr) { $foundOcr = $true }
+        }
+        if ($inOcr -and (-not $setProv) -and ($line -match '^(\s*)provider:\s*.*$')) {
+            $out.Add("$($Matches[1])provider: $ProviderName")
+            $setProv = $true
+        } elseif ($inOcr -and (-not $setPy) -and ($line -match '^(\s*)python_bin:\s*.*$')) {
+            $out.Add("$($Matches[1])python_bin: $pyYamlVal")
+            $setPy = $true
+        } else {
+            $out.Add($line)
+        }
+    }
+    if ($inOcr) {
+        if (-not $setProv) { $out.Add("  provider: $ProviderName"); $setProv = $true }
+        if (-not $setPy) { $out.Add("  python_bin: $pyYamlVal"); $setPy = $true }
+    }
+    if (-not $foundOcr) {
+        $out.Add("")
+        $out.Add("ocr:")
+        $out.Add("  provider: $ProviderName")
+        if (-not [string]::IsNullOrWhiteSpace($PythonBinPath)) {
+            $out.Add("  python_bin: $pyYamlVal")
+        }
+        $setProv = $true
+    }
+    [System.IO.File]::WriteAllLines($CfgPath, $out, (New-Object System.Text.UTF8Encoding($false)))
+    return $setProv
+}
+
+function Invoke-RapidOcrSetup {
+    param([string]$CfgPath)
+    $venvDir = Join-Path $DataDir "ocr-venv"
+    $venvPy = Join-Path $venvDir "Scripts\python.exe"
+
+    Write-SetupLog "INFO" "高速ローカル OCR (Python rapidocr-onnxruntime / 約50MB・1〜3秒で文字起こし) をセットアップします..."
+    if ($WhatIfPreference) {
+        Write-Host "WhatIf: Python 環境を確認・導入し、$venvDir に rapidocr-onnxruntime をインストールして $CfgPath の ocr.provider=rapidocr を設定します。"
+        return
+    }
+
+    $sysPy = Find-SystemPythonExe
+    if (-not $sysPy) {
+        Write-SetupLog "INFO" "Python が未導入のため winget で Python 3.12 を自動導入します..."
+        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            throw "Python および winget が見つかりません。https://www.python.org/downloads/ から Python 3.12 をインストールしてから再実行してください。"
+        }
+        winget install --id Python.Python.3.12 --scope machine --silent --accept-package-agreements --accept-source-agreements
+        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) {
+            winget install --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements
+        }
+        $sysPy = Find-SystemPythonExe
+        if (-not $sysPy) {
+            throw "Python 3.12 の導入後に python.exe を検出できませんでした。PowerShell を開き直して再実行してください。"
+        }
+    }
+    Write-SetupLog "INFO" "使用する Python: $sysPy"
+
+    # Ensure service account can read/execute the base Python installation directory
+    $basePyDir = Split-Path -Parent $sysPy
+    if ($basePyDir -and (Test-Path $basePyDir)) {
+        try {
+            icacls $basePyDir /grant "${ServiceAccount}:(OI)(CI)RX" | Out-Null
+        } catch {}
+    }
+
+    if (-not (Test-Path $venvPy)) {
+        Write-SetupLog "INFO" "専用仮想環境 ($venvDir) を作成します..."
+        & $sysPy -m venv $venvDir
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) {
+            throw "Python 仮想環境 ($venvDir) の作成に失敗しました (exit code: $LASTEXITCODE)。"
+        }
+    }
+
+    Write-SetupLog "INFO" "rapidocr-onnxruntime をインストールします（初回のみ数十秒かかります）..."
+    & $venvPy -m pip install --no-cache-dir --upgrade rapidocr-onnxruntime
+    if ($LASTEXITCODE -ne 0) {
+        throw "rapidocr-onnxruntime のインストールに失敗しました (exit code: $LASTEXITCODE)。"
+    }
+
+    $chk = (& $venvPy -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; print('RAPIDOCR_OK')" 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $chk -notmatch 'RAPIDOCR_OK') {
+        throw "rapidocr-onnxruntime の動作確認に失敗しました: $chk"
+    }
+    Write-SetupLog "INFO" "rapidocr-onnxruntime 動作確認 OK"
+
+    icacls $venvDir /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" | Out-Null
+
+    if (-not (Test-Path $CfgPath)) {
+        $installedWeb = Join-Path $InstallDir "otokuman.exe"
+        if (Test-Path $installedWeb) {
+            & $installedWeb check | Out-Null
+        }
+    }
+    if (Test-Path $CfgPath) {
+        [void](Set-ConfigOcrProvider -CfgPath $CfgPath -ProviderName "rapidocr" -PythonBinPath $venvPy)
+        Write-SetupLog "INFO" "config.yaml の ocr.provider を 'rapidocr' (python_bin=$venvPy) に設定しました。"
+    }
+}
+
 function Reset-ConfigFromExample {
     param([string]$CfgPath, [string]$PreferredExamplePath = "")
     $candidates = @()
@@ -1112,10 +1279,11 @@ if ($resolved.Error) {
     Fail-InvalidOption $resolved.Error
 }
 
-$Uninstall    = $resolved.Uninstall
-$Upgrade      = $resolved.Upgrade
-$ForceUpgrade = $resolved.ForceUpgrade
-$SetupOcr     = $resolved.SetupOcr
+$Uninstall     = $resolved.Uninstall
+$Upgrade       = $resolved.Upgrade
+$ForceUpgrade  = $resolved.ForceUpgrade
+$SetupOcr      = $resolved.SetupOcr
+$SetupRapidOcr = $resolved.SetupRapidOcr
 $Restart      = $resolved.Restart
 $Start        = $resolved.Start
 $Stop         = $resolved.Stop
@@ -1162,7 +1330,7 @@ if ($Stop) {
     exit 0
 }
 
-if (($Start -or $Restart) -and (-not $Upgrade) -and (-not $ForceUpgrade) -and (-not $SetupOcr) -and (-not $OcrModel)) {
+if (($Start -or $Restart) -and (-not $Upgrade) -and (-not $ForceUpgrade) -and (-not $SetupOcr) -and (-not $SetupRapidOcr) -and (-not $OcrModel)) {
     $cfgPath = Join-Path $DataDir "config.yaml"
     if ($ResetConfig) {
         Reset-ConfigFromExample -CfgPath $cfgPath
@@ -1370,7 +1538,9 @@ if ($Upgrade -or $ForceUpgrade) {
         if (-not (Test-Path $cfgPath)) {
             & $installedWeb check | Out-Null
         }
-        if ($SetupOcr -or $OcrModel) {
+        if ($SetupRapidOcr) {
+            Invoke-RapidOcrSetup -CfgPath $cfgPath
+        } elseif ($SetupOcr -or $OcrModel) {
             Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect $true
         }
 
@@ -1397,6 +1567,29 @@ if ($Upgrade -or $ForceUpgrade) {
     } finally {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
+    exit 0
+}
+
+# ==============================================================================
+# STANDALONE RAPIDOCR SETUP MODE (--setup-rapidocr: Fast Python local OCR)
+# ==============================================================================
+if ($SetupRapidOcr -and (-not $Uninstall)) {
+    $cfgPath = Join-Path $DataDir "config.yaml"
+    if ($ResetConfig) {
+        Reset-ConfigFromExample -CfgPath $cfgPath
+    }
+    Invoke-RapidOcrSetup -CfgPath $cfgPath
+
+    $installedWeb = Join-Path $InstallDir "otokuman.exe"
+    if ((Test-Path $installedWeb) -and -not $WhatIfPreference) {
+        & $installedWeb check
+    }
+    if (-not $WhatIfPreference) {
+        Write-SetupLog "INFO" "RapidOCR 設定反映のためサービスを再起動します..."
+        Restart-OtokumanServices -CfgPath $cfgPath
+        [void](Show-VersionSummary -CfgPath $cfgPath)
+    }
+    Show-AccessURLs $cfgPath
     exit 0
 }
 

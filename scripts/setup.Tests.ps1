@@ -105,6 +105,8 @@ $invalidCases = @(
     @{ Name = "矛盾: -KeepData 単独"; Args = @("-KeepData") },
     @{ Name = "矛盾: -TargetVersion 単独"; Args = @("-TargetVersion", "v0.0.15") },
     @{ Name = "矛盾: -SkipOllama -SetupOcr"; Args = @("-SkipOllama", "-SetupOcr") },
+    @{ Name = "矛盾: -SetupRapidOcr -SetupOcr"; Args = @("-SetupRapidOcr", "-SetupOcr") },
+    @{ Name = "矛盾: --setup-rapidocr -Uninstall"; Args = @("--setup-rapidocr", "-Uninstall") },
     @{ Name = "矛盾: -Stop -ForceUpgrade"; Args = @("-Stop", "-ForceUpgrade") },
     @{ Name = "矛盾: -Status -ResetConfig"; Args = @("-Status", "-ResetConfig") },
     @{ Name = "矛盾: ハイフンなし uninstall + -ForceUpgrade"; Args = @("uninstall", "-ForceUpgrade") }
@@ -194,6 +196,12 @@ try {
             Assert-Equal 0 $res.ExitCode "未導入・サービス未起動状態でも setup.ps1 $fupArg -WhatIf が正常に進行すること (out=$($res.Output))"
             Assert-True ($res.Output -match "強制アップグレード") "setup.ps1 $fupArg -WhatIf が強制アップグレード経路に入ること"
         }
+
+        foreach ($rArg in @("-SetupRapidOcr", "--setup-rapidocr", "setup-rapidocr")) {
+            $res = Invoke-SetupCLI -ArgList @($rArg, "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
+            Assert-Equal 0 $res.ExitCode "setup.ps1 $rArg -WhatIf が exit 0 で終了すること"
+            Assert-True ($res.Output -match "rapidocr-onnxruntime") "setup.ps1 $rArg -WhatIf が RapidOCR セットアップ経路に入ること"
+        }
     }
 
     # ------------------------------------------------------------------
@@ -224,6 +232,10 @@ try {
     $rOcr = Resolve-SetupArguments -RemainingArgs @("setup-ocr")
     Assert-Equal "" $rOcr.Error "Resolve-SetupArguments: 'setup-ocr' にエラーがないこと"
     Assert-True $rOcr.SetupOcr "Resolve-SetupArguments: 'setup-ocr' -> SetupOcr=$true"
+
+    $rRapid = Resolve-SetupArguments -RemainingArgs @("--setup-rapidocr")
+    Assert-Equal "" $rRapid.Error "Resolve-SetupArguments: '--setup-rapidocr' にエラーがないこと"
+    Assert-True $rRapid.SetupRapidOcr "Resolve-SetupArguments: '--setup-rapidocr' -> SetupRapidOcr=$true"
 
     $rBad = Resolve-SetupArguments -RemainingArgs @("uninstll")
     Assert-True ($rBad.Error -ne "") "Resolve-SetupArguments: スペルミス 'uninstll' をエラー拒否すること"
@@ -269,6 +281,13 @@ server:
     Assert-True $inserted "Set-ConfigOcrModel: model 行欠落時でも追記に成功すること"
     $cfgNoModelAfter = Get-Content -Path $cfgNoModel -Raw -Encoding UTF8
     Assert-True ($cfgNoModelAfter -match 'model:\s*"gemma3:4b"') "Set-ConfigOcrModel: 追記された ocr.model が保存されること"
+
+    # Set-ConfigOcrProvider (rapidocr + Windows path in single quotes)
+    $setProvOk = Set-ConfigOcrProvider -CfgPath $cfgNoModel -ProviderName "rapidocr" -PythonBinPath "C:\ProgramData\otokuman\ocr-venv\Scripts\python.exe"
+    Assert-True $setProvOk "Set-ConfigOcrProvider: rapidocr 設定に成功すること"
+    $cfgProvAfter = Get-Content -Path $cfgNoModel -Raw -Encoding UTF8
+    Assert-True ($cfgProvAfter -match 'provider:\s*rapidocr') "Set-ConfigOcrProvider: provider が rapidocr に書き換わること"
+    Assert-True ($cfgProvAfter -match "python_bin:\s*'C:\\ProgramData\\otokuman\\ocr-venv\\Scripts\\python\.exe'") "Set-ConfigOcrProvider: python_bin が安全なシングルクォートで保存されること"
 
     # Parse-OtokumanVersionString
     Assert-Equal "v0.0.15" (Parse-OtokumanVersionString "otokuman v0.0.15 (commit: abc1234, built: 2026-12-13T00:00:00Z)") "Parse-OtokumanVersionString: 標準出力からバージョン抽出"

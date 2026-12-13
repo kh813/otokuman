@@ -98,15 +98,23 @@ func (s *Service) ActiveOCRCount() int {
 	return int(s.activeOCR.Load())
 }
 
+func (s *Service) getProvider() ocr.Provider {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.provider
+}
+
 func (s *Service) CheckReady(ctx context.Context) (bool, string) {
-	if s.provider == nil {
+	prov := s.getProvider()
+	if prov == nil {
 		return false, "OCR プロバイダが未設定です"
 	}
-	return s.provider.CheckReady(ctx)
+	return prov.CheckReady(ctx)
 }
 
 func (s *Service) CurrentModel() string {
-	if mm, ok := s.provider.(ocr.ModelManager); ok {
+	prov := s.getProvider()
+	if mm, ok := prov.(ocr.ModelManager); ok {
 		return mm.GetModel()
 	}
 	s.mu.RLock()
@@ -118,38 +126,65 @@ func (s *Service) CurrentModel() string {
 func (s *Service) HandleListOCRModels(w http.ResponseWriter, r *http.Request) {
 	ready, detail := s.CheckReady(r.Context())
 	curModel := s.CurrentModel()
+	s.mu.RLock()
+	curProvider := s.cfg.OCR.Provider
+	ocrCfgCopy := s.cfg.OCR
+	s.mu.RUnlock()
+
 	var installed []ocr.ModelInfo
 	listErr := ""
-	if mm, ok := s.provider.(ocr.ModelManager); ok {
-		list, err := mm.ListModels(r.Context())
-		if err != nil {
-			listErr = err.Error()
-		} else {
-			installed = list
+	// Always query Ollama installed models if base_url is loopback so user can switch between providers smoothly
+	if ocrCfgCopy.Provider == "ollama" || ocrCfgCopy.Provider == "openai_compat" {
+		if mm, ok := s.getProvider().(ocr.ModelManager); ok {
+			list, err := mm.ListModels(r.Context())
+			if err != nil {
+				listErr = err.Error()
+			} else {
+				installed = list
+			}
+		}
+	} else {
+		olCfg := ocrCfgCopy
+		olCfg.Provider = "ollama"
+		if olCfg.BaseURL == "" {
+			olCfg.BaseURL = "http://127.0.0.1:11434"
+		}
+		if olProv, err := ocr.NewProvider(olCfg, nil); err == nil {
+			if mm, ok := olProv.(ocr.ModelManager); ok {
+				if list, lerr := mm.ListModels(r.Context()); lerr == nil {
+					installed = list
+				}
+			}
 		}
 	}
 	if installed == nil {
 		installed = []ocr.ModelInfo{}
 	}
+
+	rapidReady, rapidDetail := ocr.NewRapidOCRProvider(ocrCfgCopy).CheckReady(r.Context())
 	recommended := []map[string]string{
 		{"name": "qwen2.5vl:7b", "note": "高精度・日本語優待券向け推奨 (RAM 24GB以上 / VRAM 8GB以上)"},
 		{"name": "qwen2.5vl:3b", "note": "軽量・速度と精度のバランス重視 (RAM 12GB以上)"},
 		{"name": "gemma3:4b", "note": "省メモリ環境向け小型マルチモーダルモデル"},
 	}
 	writeMediaJSON(w, http.StatusOK, map[string]any{
+		"provider":           curProvider,
 		"current_model":      curModel,
 		"ocr_ready":          ready,
 		"ocr_detail":         detail,
+		"rapidocr_ready":     rapidReady,
+		"rapidocr_detail":    rapidDetail,
 		"ollama_error":       listErr,
 		"installed_models":   installed,
 		"recommended_models": recommended,
 	})
 }
 
-// HandleUpdateOCRModel handles PUT /api/ocr/model (persists to config.yaml and hot-reloads active OCR provider).
+// HandleUpdateOCRModel handles PUT /api/ocr/model (persists provider/model to config.yaml and hot-reloads active OCR provider).
 func (s *Service) HandleUpdateOCRModel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Model string `json:"model"`
+		Provider string `json:"provider"`
+		Model    string `json:"model"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
 	if err != nil || json.Unmarshal(raw, &body) != nil {
@@ -161,36 +196,56 @@ func (s *Service) HandleUpdateOCRModel(w http.ResponseWriter, r *http.Request) {
 		writeMediaError(w, http.StatusBadRequest, "モデル名の形式が不正です。")
 		return
 	}
+	reqProvider := strings.TrimSpace(body.Provider)
+	if reqProvider != "" && reqProvider != "rapidocr" && reqProvider != "ollama" && reqProvider != "openai_compat" {
+		writeMediaError(w, http.StatusBadRequest, "OCR エンジンは rapidocr / ollama / openai_compat のいずれかを指定してください。")
+		return
+	}
 
 	// Update config in memory and persist to config.yaml atomically
 	s.mu.Lock()
-	prev := s.cfg.OCR.Model
-	s.cfg.OCR.Model = model
+	prevModel := s.cfg.OCR.Model
+	prevProvider := s.cfg.OCR.Provider
+	if reqProvider != "" {
+		s.cfg.OCR.Provider = reqProvider
+	}
+	if s.cfg.OCR.Provider != "rapidocr" || model != "" {
+		s.cfg.OCR.Model = model
+	}
 	cfgCopy := *s.cfg
 	s.mu.Unlock()
 
 	if err := config.Save(s.layout.ConfigFile(), &cfgCopy); err != nil {
 		s.mu.Lock()
-		s.cfg.OCR.Model = prev
+		s.cfg.OCR.Model = prevModel
+		s.cfg.OCR.Provider = prevProvider
 		s.mu.Unlock()
 		writeMediaError(w, http.StatusInternalServerError, fmt.Sprintf("設定ファイルへの保存に失敗しました: %s", err.Error()))
 		return
 	}
 
-	if mm, ok := s.provider.(ocr.ModelManager); ok {
-		mm.SetModel(model)
+	if reqProvider != "" && reqProvider != prevProvider {
+		if newProv, perr := ocr.NewProvider(cfgCopy.OCR, nil); perr == nil {
+			s.mu.Lock()
+			s.provider = newProv
+			s.mu.Unlock()
+		}
+	} else if mm, ok := s.getProvider().(ocr.ModelManager); ok {
+		mm.SetModel(cfgCopy.OCR.Model)
 	}
 
 	ready, detail := s.CheckReady(r.Context())
 	if s.logger != nil {
-		s.logger.Audit("ocr", "OCR モデルを変更しました", map[string]any{
-			"model":     model,
+		s.logger.Audit("ocr", "OCR 設定を変更しました", map[string]any{
+			"provider":  cfgCopy.OCR.Provider,
+			"model":     cfgCopy.OCR.Model,
 			"ocr_ready": ready,
 		})
 	}
 	writeMediaJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
-		"model":      model,
+		"provider":   cfgCopy.OCR.Provider,
+		"model":      s.CurrentModel(),
 		"ocr_ready":  ready,
 		"ocr_detail": detail,
 	})
@@ -554,14 +609,15 @@ func (s *Service) processOCRJob(jobID string) {
 		catNames = append(catNames, c.Name)
 	}
 
-	// Step 2: VLM OCR call (graceful fallback to manual input if unavailable or fails)
+	// Step 2: Local OCR call (RapidOCR / Ollama VLM; graceful fallback to manual input if unavailable or fails)
 	var raw *ocr.RawExtraction
 	var modelUsed string
 	var ocrErr error
-	if s.provider != nil && s.CurrentModel() != "" {
-		raw, modelUsed, ocrErr = s.provider.Extract(ctx, imgBytes, catNames)
+	prov := s.getProvider()
+	if prov != nil && s.CurrentModel() != "" {
+		raw, modelUsed, ocrErr = prov.Extract(ctx, imgBytes, catNames)
 	} else {
-		ocrErr = errors.New("OCR モデルが未設定または利用不可です")
+		ocrErr = errors.New("OCR エンジンまたはモデルが未設定・利用不可です")
 	}
 
 	normalized := ocr.ValidateAndNormalize(raw, barcodeRes, catNames, s.clk.Today())

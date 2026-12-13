@@ -1101,12 +1101,13 @@
       dests = dRes.destinations || [];
     } catch (_) {}
 
-    let ocrModels = { current_model: '', ocr_ready: false, ocr_detail: '', ollama_error: '', installed_models: [], recommended_models: [] };
+    let ocrModels = { provider: 'ollama', current_model: '', ocr_ready: false, ocr_detail: '', rapidocr_ready: false, rapidocr_detail: '', ollama_error: '', installed_models: [], recommended_models: [] };
     try {
       ocrModels = await apiFetch('/api/ocr/models');
     } catch (_) {}
 
     const up = state.updateStatus;
+    const activeProvider = ocrModels.provider || 'ollama';
     const installedNames = new Set((ocrModels.installed_models || []).map((m) => m.name));
     const fmtSizeGB = (bytes) => (bytes && bytes > 0 ? ` (${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB)` : '');
 
@@ -1116,38 +1117,49 @@
       const param = m.parameter_size ? ` / ${m.parameter_size}` : '';
       modelOptions.push(`<option value="${esc(m.name)}" ${sel}>${esc(m.name)}${esc(param)}${esc(fmtSizeGB(m.size_bytes))}</option>`);
     });
-    if (ocrModels.current_model && !installedNames.has(ocrModels.current_model)) {
+    if (activeProvider !== 'rapidocr' && ocrModels.current_model && !installedNames.has(ocrModels.current_model)) {
       modelOptions.push(`<option value="${esc(ocrModels.current_model)}" selected>${esc(ocrModels.current_model)}（Ollama に未導入）</option>`);
     }
 
     main.innerHTML = `
       <div class="card" id="ocr-card">
         <div class="card-header">
-          <h2 style="margin:0;">OCR モデル設定（Ollama）</h2>
+          <h2 style="margin:0;">OCR エンジン・モデル設定</h2>
           <span class="badge ${ocrModels.ocr_ready ? 'badge-available' : 'badge-closed'}">${ocrModels.ocr_ready ? '利用可能' : '利用不可'}</span>
         </div>
         <div style="font-size:0.88rem;color:var(--muted);margin-bottom:10px;">
-          状態: ${esc(ocrModels.ocr_detail || '未確認')}
+          現在の状態: ${esc(ocrModels.ocr_detail || '未確認')}
           ${ocrModels.ollama_error ? `<div style="color:var(--danger);margin-top:4px;">Ollama 取得エラー: ${esc(ocrModels.ollama_error)}</div>` : ''}
         </div>
         <form id="ocr-model-form">
           <div class="field">
+            <label for="ocr-provider-select">使用するローカル OCR エンジン</label>
+            <select id="ocr-provider-select">
+              <option value="rapidocr" ${activeProvider === 'rapidocr' ? 'selected' : ''}>RapidOCR（Python・高速 1〜3秒・軽量 約50MB）${ocrModels.rapidocr_ready ? ' [導入済]' : ' [未導入]'}</option>
+              <option value="ollama" ${activeProvider === 'ollama' ? 'selected' : ''}>Ollama（ローカル VLM・高精度）</option>
+            </select>
+          </div>
+          <div class="field ${activeProvider === 'rapidocr' ? 'hidden' : ''}" id="ollama-model-field">
             <label for="ocr-model-select">Ollama に導入済みのモデルから選択</label>
             <select id="ocr-model-select">${modelOptions.join('')}</select>
           </div>
+          <div id="rapidocr-info-box" class="${activeProvider === 'rapidocr' ? '' : 'hidden'}" style="font-size:0.84rem;color:var(--muted);margin-bottom:10px;">
+            RapidOCR 状態: <strong>${esc(ocrModels.rapidocr_detail || '未確認')}</strong>
+            ${!ocrModels.rapidocr_ready ? '<div style="margin-top:4px;">※ Windows 管理者 PowerShell で <code>.\\scripts\\setup.ps1 --setup-rapidocr</code> を実行すると数十秒で導入できます。</div>' : ''}
+          </div>
           <div id="ocr-model-feedback" style="font-size:0.86rem;color:var(--primary);margin-bottom:8px;"></div>
           <div class="btn-group">
-            <button type="submit" id="btn-ocr-save" class="btn btn-primary">モデルを保存して即時反映</button>
-            <button type="button" id="btn-ocr-refresh" class="btn btn-secondary">一覧を再読込</button>
+            <button type="submit" id="btn-ocr-save" class="btn btn-primary">設定を保存して即時反映</button>
+            <button type="button" id="btn-ocr-refresh" class="btn btn-secondary">状態を再読込</button>
           </div>
         </form>
         <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);font-size:0.82rem;color:var(--muted);">
-          <div><strong>日本語優待券 OCR 推奨モデル:</strong></div>
+          <div><strong>高速セットアップ（推奨・約50MB / 1〜3秒で文字起こし）:</strong> <code>.\\scripts\\setup.ps1 --setup-rapidocr</code></div>
+          <div style="margin-top:6px;"><strong>Ollama VLM 推奨モデル:</strong></div>
           ${(ocrModels.recommended_models || []).map((rm) => {
             const has = installedNames.has(rm.name);
             return `<div>・<code>${esc(rm.name)}</code> ${has ? '<span class="badge badge-available">導入済</span>' : '<span class="badge badge-closed">未導入</span>'} — ${esc(rm.note)}</div>`;
           }).join('')}
-          ${(ocrModels.installed_models || []).length === 0 ? '<div style="margin-top:6px;">※ モデルが未導入の場合は Windows 管理者 PowerShell で <code>.\\scripts\\setup.ps1 -SetupOcr</code> を実行すると推奨モデルを自動導入できます。</div>' : ''}
         </div>
       </div>
 
@@ -1206,18 +1218,35 @@
       </div>
     `;
 
+    const providerSel = document.getElementById('ocr-provider-select');
+    if (providerSel) {
+      providerSel.addEventListener('change', () => {
+        const isRapid = providerSel.value === 'rapidocr';
+        const olField = document.getElementById('ollama-model-field');
+        const rapidBox = document.getElementById('rapidocr-info-box');
+        if (olField) olField.classList.toggle('hidden', isRapid);
+        if (rapidBox) rapidBox.classList.toggle('hidden', !isRapid);
+      });
+    }
+
     const ocrForm = document.getElementById('ocr-model-form');
     if (ocrForm) {
       ocrForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const saveBtn = document.getElementById('btn-ocr-save');
         const fb = document.getElementById('ocr-model-feedback');
-        const chosen = document.getElementById('ocr-model-select').value;
+        const chosenProvider = providerSel ? providerSel.value : 'ollama';
+        const chosenModel = document.getElementById('ocr-model-select').value;
         saveBtn.disabled = true;
         saveBtn.textContent = '保存中...';
         try {
-          const res = await apiFetch('/api/ocr/model', { method: 'PUT', body: JSON.stringify({ model: chosen }) });
-          const msg = res.model ? `OCR モデルを ${res.model} に切り替えました（${res.ocr_detail}）` : 'OCR モデルを未設定（手動入力のみ）に変更しました';
+          const res = await apiFetch('/api/ocr/model', {
+            method: 'PUT',
+            body: JSON.stringify({ provider: chosenProvider, model: chosenModel })
+          });
+          const msg = res.provider === 'rapidocr'
+            ? `OCR エンジンを RapidOCR (Python) に切り替えました（${res.ocr_detail}）`
+            : (res.model ? `OCR モデルを ${res.model} に切り替えました（${res.ocr_detail}）` : 'OCR モデルを未設定（手動入力のみ）に変更しました');
           showToast(msg);
           await renderSettingsView();
           const newFb = document.getElementById('ocr-model-feedback');
@@ -1226,7 +1255,7 @@
           if (fb) fb.textContent = '保存エラー: ' + err.message;
           alert(err.message);
           saveBtn.disabled = false;
-          saveBtn.textContent = 'モデルを保存して即時反映';
+          saveBtn.textContent = '設定を保存して即時反映';
         }
       });
     }

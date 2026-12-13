@@ -410,4 +410,18 @@ func TestOCRModelListAndHotSwitch(t *testing.T) {
 	if err != nil || reloaded.OCR.Model != "qwen2.5vl:7b" {
 		t.Fatalf("config.yaml not persisted: model=%q err=%v", reloaded.OCR.Model, err)
 	}
+
+	// 3. PUT /api/ocr/model can hot-switch provider to rapidocr and persist to config.yaml
+	reqRapid := httptest.NewRequest(http.MethodPut, "/api/ocr/model", strings.NewReader(`{"provider":"rapidocr"}`))
+	reqRapid.Header.Set("Content-Type", "application/json")
+	reqRapid.Header.Set(api.HeaderRequestedWith, "otokuman")
+	recRapid := httptest.NewRecorder()
+	srv.ServeHTTP(recRapid, reqRapid)
+	if recRapid.Code != http.StatusOK || !strings.Contains(recRapid.Body.String(), `"provider":"rapidocr"`) {
+		t.Fatalf("PUT provider=rapidocr failed: %d %s", recRapid.Code, recRapid.Body.String())
+	}
+	reloaded2, _, err := config.LoadOrInit(layout.ConfigFile())
+	if err != nil || reloaded2.OCR.Provider != "rapidocr" {
+		t.Fatalf("config.yaml provider not persisted: provider=%q err=%v", reloaded2.OCR.Provider, err)
+	}
 }

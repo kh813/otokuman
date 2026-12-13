@@ -94,9 +94,15 @@
 .\scripts\setup.ps1 --help
 ```
 
-### 4. OCR（ローカル Ollama モデル）のセットアップ
+### 4. OCR（高速 Python RapidOCR / ローカル Ollama）のセットアップ
 
-PC の CPU / メモリ / GPU を診断しておすすめ OCR モデルを自動導入・反映：
+**おすすめ・最速セットアップ**: Python `rapidocr-onnxruntime`（約 50MB・数十秒で導入完了・CPU のみでも 1〜3 秒で文字起こし・完全ローカル）：
+
+```powershell
+.\scripts\setup.ps1 --setup-rapidocr
+```
+
+Ollama（VLM）を使いたい場合（PC の CPU / メモリ / GPU を診断しておすすめモデルを自動導入）：
 
 ```powershell
 .\scripts\setup.ps1 --setup-ocr
