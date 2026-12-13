@@ -1,9 +1,15 @@
 package scripts_test
 
 import (
+	"bytes"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestSetupPS1SafetyInvariants(t *testing.T) {
@@ -123,5 +129,139 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 	}
 	if strings.Contains(string(instBytes), ")?.") {
 		t.Errorf("../install.ps1 contains PowerShell 7-only null-conditional syntax")
+	}
+}
+
+// TestRepoEncodingAndLineEndingRules automatically enforces the AGENTS.md encoding,
+// BOM, line-ending, and cross-platform script hygiene rules across the entire repository.
+func TestRepoEncodingAndLineEndingRules(t *testing.T) {
+	repoRoot := ".."
+
+	// 1. Verify .gitattributes locks EOL policy for Windows & Unix scripts
+	gitAttr, err := os.ReadFile(filepath.Join(repoRoot, ".gitattributes"))
+	if err != nil {
+		t.Fatalf("failed to read .gitattributes: %v", err)
+	}
+	for _, want := range []string{"*.ps1 text eol=crlf", "*.sh text eol=lf", "*.cmd text eol=crlf"} {
+		if !strings.Contains(string(gitAttr), want) {
+			t.Errorf(".gitattributes missing required EOL rule: %q", want)
+		}
+	}
+
+	// 2. Walk every file in the repository and validate encoding / BOM / line endings
+	skipDirs := map[string]bool{
+		".git": true,
+		"bin":  true,
+		"dist": true,
+	}
+	lfTextExts := map[string]bool{
+		".go": true, ".mod": true, ".sum": true, ".sql": true,
+		".yml": true, ".yaml": true, ".json": true, ".md": true,
+		".js": true, ".html": true, ".css": true, ".svg": true,
+	}
+	utf8BOM := []byte{0xEF, 0xBB, 0xBF}
+	exitStmtRe := regexp.MustCompile(`(?m)^\s*exit(\s+\d+)?\s*$`)
+
+	err = filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if path != repoRoot && skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		rel, err := filepath.Rel(repoRoot, path)
+		if err != nil {
+			rel = path
+		}
+		relSlash := filepath.ToSlash(rel)
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		base := d.Name()
+
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("failed to read %s: %v", relSlash, err)
+			return nil
+		}
+
+		switch {
+		case ext == ".ps1":
+			if !utf8.Valid(raw) {
+				t.Errorf("%s is not valid UTF-8", relSlash)
+			}
+			if strings.Contains(string(raw), ")?.") {
+				t.Errorf("%s contains PowerShell 7-only null-conditional syntax (')?.')", relSlash)
+			}
+			if relSlash == "install.ps1" {
+				if bytes.HasPrefix(raw, utf8BOM) {
+					t.Errorf("%s must NOT have UTF-8 BOM (breaks irm | iex in PS 5.1)", relSlash)
+				}
+				for idx, b := range raw {
+					if b > 0x7F {
+						t.Errorf("%s must be pure 7-bit ASCII (found 0x%02X at offset %d)", relSlash, b, idx)
+						break
+					}
+				}
+				if exitStmtRe.Match(raw) {
+					t.Errorf("%s must NOT use `exit` (closes user's PowerShell window under irm | iex); use `return` or `throw`", relSlash)
+				}
+			} else {
+				if !bytes.HasPrefix(raw, utf8BOM) {
+					t.Errorf("%s must start with UTF-8 BOM for Windows PowerShell 5.1", relSlash)
+				}
+				if len(raw) >= 6 && bytes.HasPrefix(raw[3:], utf8BOM) {
+					t.Errorf("%s has duplicate UTF-8 BOM", relSlash)
+				}
+			}
+
+		case ext == ".sh":
+			if !utf8.Valid(raw) {
+				t.Errorf("%s is not valid UTF-8", relSlash)
+			}
+			if bytes.HasPrefix(raw, utf8BOM) {
+				t.Errorf("%s must NOT have UTF-8 BOM", relSlash)
+			}
+			if bytes.ContainsRune(raw, '\r') {
+				t.Errorf("%s must use LF line endings only (found CR)", relSlash)
+			}
+			if !bytes.HasPrefix(raw, []byte("#!/")) {
+				t.Errorf("%s must start with a shebang ('#!/...')", relSlash)
+			}
+			if runtime.GOOS != "windows" {
+				if info, statErr := d.Info(); statErr == nil && info.Mode()&0o111 == 0 {
+					t.Errorf("%s must have executable permission (chmod +x)", relSlash)
+				}
+			}
+
+		case ext == ".cmd" || ext == ".bat":
+			if bytes.HasPrefix(raw, utf8BOM) {
+				t.Errorf("%s must NOT have UTF-8 BOM (breaks cmd.exe)", relSlash)
+			}
+			for idx, b := range raw {
+				if b > 0x7F {
+					t.Errorf("%s must be pure ASCII (found 0x%02X at offset %d)", relSlash, b, idx)
+					break
+				}
+			}
+
+		case lfTextExts[ext] || base == "Makefile":
+			if !utf8.Valid(raw) {
+				t.Errorf("%s is not valid UTF-8", relSlash)
+			}
+			if bytes.HasPrefix(raw, utf8BOM) {
+				t.Errorf("%s must NOT have UTF-8 BOM", relSlash)
+			}
+			if bytes.ContainsRune(raw, '\r') {
+				t.Errorf("%s must use LF line endings only (found CR)", relSlash)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir failed: %v", err)
 	}
 }
