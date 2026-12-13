@@ -19,6 +19,7 @@ param(
     [string]$ServiceAccount = "NT AUTHORITY\LocalService",
     [string]$OllamaModelsDir = "$env:ProgramData\otokuman-ollama-models",
     [string]$BinarySourceDir = "",
+    [switch]$SkipOllama,
     [switch]$ForcePurgeConfirm
 )
 
@@ -210,29 +211,62 @@ foreach ($d in $dataSubDirs) {
 
 Write-SetupLog "INFO" "otokuman セットアップを開始します (INSTALL_DIR=$InstallDir, DATA_DIR=$DataDir)"
 
-# 2. Check / install Ollama (winget -> official installer fallback)
-$ollamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
-if (-not $ollamaCmd) {
+function Find-OllamaExe {
+    $cmd = Get-Command ollama -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) {
+        return $cmd.Source
+    }
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"),
+        (Join-Path $env:ProgramFiles "Ollama\ollama.exe")
+    )
+    foreach ($p in $candidates) {
+        if ($p -and (Test-Path $p)) {
+            return $p
+        }
+    }
+    return $null
+}
+
+# 2. Check / install Ollama (checks PATH + standard install paths; skips if already installed)
+$ollamaExe = Find-OllamaExe
+if ($SkipOllama) {
+    Write-SetupLog "INFO" "-SkipOllama が指定されたため Ollama の導入をスキップします。"
+} elseif (-not $ollamaExe) {
     Write-SetupLog "INFO" "Ollama が未導入のため導入を試みます。"
     if ($PSCmdlet.ShouldProcess("Ollama", "Ollama インストール")) {
         $installed = $false
         if (Get-Command winget -ErrorAction SilentlyContinue) {
             try {
                 winget install --id Ollama.Ollama --silent --accept-package-agreements --accept-source-agreements
-                if ($LASTEXITCODE -eq 0) { $installed = $true }
+                # 0 = installed, -1978335189 (0x8A15002B) = already installed / no applicable upgrade
+                if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq -1978335189) {
+                    $installed = $true
+                }
             } catch {
-                Write-SetupLog "WARN" "winget による Ollama 導入に失敗しました。公式インストーラにフォールバックします。"
+                Write-SetupLog "WARN" "winget による Ollama 導入でエラーが発生しました。"
             }
         }
+        $ollamaExe = Find-OllamaExe
+        if ($ollamaExe) { $installed = $true }
         if (-not $installed) {
+            Write-SetupLog "INFO" "公式インストーラ (OllamaSetup.exe) をダウンロードします..."
             $installer = Join-Path $env:TEMP "OllamaSetup.exe"
-            Invoke-WebRequest -Uri "https://ollama.com/download/OllamaSetup.exe" -OutFile $installer -UseBasicParsing
+            if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+                & curl.exe -fL --progress-bar -o $installer "https://ollama.com/download/OllamaSetup.exe"
+            } else {
+                $prevProg = $ProgressPreference
+                $ProgressPreference = 'SilentlyContinue'
+                Invoke-WebRequest -Uri "https://ollama.com/download/OllamaSetup.exe" -OutFile $installer -UseBasicParsing
+                $ProgressPreference = $prevProg
+            }
             Start-Process -FilePath $installer -ArgumentList "/VERYSILENT /NORESTART" -Wait
             Remove-Item $installer -Force -ErrorAction SilentlyContinue
+            $ollamaExe = Find-OllamaExe
         }
     }
 } else {
-    Write-SetupLog "INFO" "Ollama は導入済みのためスキップします。"
+    Write-SetupLog "INFO" "Ollama は導入済みのためスキップします ($ollamaExe)。"
 }
 
 # 3. Set machine environment variables (spec 11.3)
@@ -252,10 +286,9 @@ foreach ($kv in $envVars.GetEnumerator()) {
 }
 
 # 4. Register login-independent Ollama startup task with restart on failure
-if ($PSCmdlet.ShouldProcess($OllamaTaskName, "Ollama 常駐タスク登録（ログオン不要・異常終了時再起動）")) {
-    $ollamaCmd2 = Get-Command ollama -ErrorAction SilentlyContinue
-    if ($ollamaCmd2 -and $ollamaCmd2.Source) {
-        $ollamaExe = $ollamaCmd2.Source
+if (-not $SkipOllama -and $PSCmdlet.ShouldProcess($OllamaTaskName, "Ollama 常駐タスク登録（ログオン不要・異常終了時再起動）")) {
+    if (-not $ollamaExe) { $ollamaExe = Find-OllamaExe }
+    if ($ollamaExe) {
         $action = New-ScheduledTaskAction -Execute $ollamaExe -Argument "serve"
         $trigger = New-ScheduledTaskTrigger -AtStartup
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
@@ -279,6 +312,24 @@ if (-not (Test-Path $InstallDir)) {
     }
 }
 if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
+    # Stop running services temporarily before replacing executables on Windows
+    $wasWebRunning = $false
+    $wasUpdRunning = $false
+    $wSvc = Get-Service -Name $WebappServiceName -ErrorAction SilentlyContinue
+    if ($wSvc -and $wSvc.Status -eq 'Running') {
+        $wasWebRunning = $true
+        if ($PSCmdlet.ShouldProcess($WebappServiceName, "バイナリ更新のためサービス一時停止")) {
+            Stop-Service -Name $WebappServiceName -Force
+        }
+    }
+    $uSvc = Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue
+    if ($uSvc -and $uSvc.Status -eq 'Running') {
+        $wasUpdRunning = $true
+        if ($PSCmdlet.ShouldProcess($UpdaterServiceName, "バイナリ更新のためサービス一時停止")) {
+            Stop-Service -Name $UpdaterServiceName -Force
+        }
+    }
+
     foreach ($bin in @("otokuman.exe", "updater.exe")) {
         $src = Join-Path $BinarySourceDir $bin
         $dst = Join-Path $InstallDir $bin
@@ -287,6 +338,13 @@ if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
                 Copy-Item -Path $src -Destination $dst -Force
             }
         }
+    }
+
+    if ($wasWebRunning -and $PSCmdlet.ShouldProcess($WebappServiceName, "サービス再開")) {
+        Start-Service -Name $WebappServiceName
+    }
+    if ($wasUpdRunning -and $PSCmdlet.ShouldProcess($UpdaterServiceName, "サービス再開")) {
+        Start-Service -Name $UpdaterServiceName
     }
 }
 
@@ -320,12 +378,13 @@ if (Test-Path $webappExe) {
     }
     # Pull configured ocr.model if specified in config.yaml
     $cfgPath = Join-Path $DataDir "config.yaml"
-    if (Test-Path $cfgPath) {
+    if (-not $SkipOllama -and (Test-Path $cfgPath)) {
         $modelLine = Select-String -Path $cfgPath -Pattern '^\s*model:\s*"?([^"#\s]+)"?' | Select-Object -First 1
         if ($modelLine -and $modelLine.Matches[0].Groups[1].Value) {
             $modelName = $modelLine.Matches[0].Groups[1].Value
-            if ($PSCmdlet.ShouldProcess($modelName, "Ollama モデル取得 (ollama pull)")) {
-                & ollama pull $modelName
+            if (-not $ollamaExe) { $ollamaExe = Find-OllamaExe }
+            if ($ollamaExe -and $PSCmdlet.ShouldProcess($modelName, "Ollama モデル取得 (ollama pull)")) {
+                & $ollamaExe pull $modelName
             }
         }
     }

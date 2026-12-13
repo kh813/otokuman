@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.0.4 (2026-12-13)
+
+- `scripts/setup.ps1` で Ollama 導入済み判定を `PATH` だけでなく標準インストール先 (`%LOCALAPPDATA%\Programs\Ollama\ollama.exe` 等) も確認するよう修正し、再実行時に `OllamaSetup.exe` を無駄に再ダウンロードする問題を解消
+- `winget` の「導入済み / アップグレードなし」終了コードを正常扱いとし、`-SkipOllama` オプションを追加
+- 再セットアップ時に稼働中サービスを一時停止してからバイナリを上書き配置するよう改善
+
 ## v0.0.3 (2026-12-13)
 
 - Windows のドライブレター付きパス (`C:\...`) で SQLite URI が `file://C:/...` となり `invalid uri authority: C:` エラーになる不具合を修正 (`file:///C:/...` 形式へ正規化)
