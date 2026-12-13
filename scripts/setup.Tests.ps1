@@ -553,6 +553,12 @@ timezone: "Asia/Tokyo"
     $pathRemoved = Update-PathEntryList -CurrentPath $pathAdded -Entry "C:\otokuman" -Action Remove
     Assert-Equal "C:\Windows;C:\Tools" $pathRemoved "Update-PathEntryList: 指定パスを確実に削除"
 
+    # Resolve-RapidOcrTextModel (never pull heavy uninstalled VLM during --setup-rapidocr!)
+    Assert-Equal "qwen2.5:3b" (Resolve-RapidOcrTextModel -ExistingModel "qwen2.5vl:7b" -ExistingInstalled $false -RamGB 16.0 -VramGB 0.0) "Resolve-RapidOcrTextModel: 未導入の重い VLM (qwen2.5vl:7b) は避けて軽量 qwen2.5:3b を選ぶこと"
+    Assert-Equal "qwen2.5:1.5b" (Resolve-RapidOcrTextModel -ExistingModel "qwen2.5vl:7b" -ExistingInstalled $false -RamGB 8.0 -VramGB 0.0) "Resolve-RapidOcrTextModel: 省メモリ環境では軽量 qwen2.5:1.5b を選ぶこと"
+    Assert-Equal "qwen2.5vl:7b" (Resolve-RapidOcrTextModel -ExistingModel "qwen2.5vl:7b" -ExistingInstalled $true -RamGB 16.0 -VramGB 0.0) "Resolve-RapidOcrTextModel: 既に導入済みモデルなら再利用してダウンロードを回避すること"
+    Assert-Equal "gemma3:1b" (Resolve-RapidOcrTextModel -RequestedModel "gemma3:1b" -ExistingModel "qwen2.5vl:7b" -ExistingInstalled $true -RamGB 16.0) "Resolve-RapidOcrTextModel: 明示指定 -OcrModel を最優先すること"
+
     # Sync-UpdateStateAfterUpgrade
     $statePath = Join-Path $tmpData "update_state.json"
     Set-Content -Path $statePath -Encoding UTF8 -Value '{"status":"verifying","maintenance":true,"latest_version":"v0.0.14"}'

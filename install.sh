@@ -42,9 +42,9 @@ download_with_progress() {
   local url="$1" out="$2" label="${3:-downloading}"
   if [ -t 2 ]; then
     printf '  -> %s\n' "$label" >&2
-    curl -fL --progress-bar -H "User-Agent: otokuman-installer" -o "$out" "$url"
+    curl -fL --progress-bar --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 -H "User-Agent: otokuman-installer" -o "$out" "$url"
   else
-    curl -fsSL -H "User-Agent: otokuman-installer" -o "$out" "$url"
+    curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 -H "User-Agent: otokuman-installer" -o "$out" "$url"
   fi
 }
 

@@ -76,9 +76,9 @@ function Invoke-InstallDownloadWithProgress {
         $ErrorActionPreference = 'Continue'
         if ($isTty) {
             Write-Host "  -> $Label" -ForegroundColor DarkCyan
-            & $curlExe.Source -fL --progress-bar -A $UserAgent -o $OutFile $Url
+            & $curlExe.Source -fL --progress-bar --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 -A $UserAgent -o $OutFile $Url
         } else {
-            & $curlExe.Source -fsSL -A $UserAgent -o $OutFile $Url
+            & $curlExe.Source -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 -A $UserAgent -o $OutFile $Url
         }
         $code = $LASTEXITCODE
         $ErrorActionPreference = $prevEAP
@@ -90,7 +90,7 @@ function Invoke-InstallDownloadWithProgress {
     $prevProg = $ProgressPreference
     $ProgressPreference = if ($isTty) { 'Continue' } else { 'SilentlyContinue' }
     try {
-        Invoke-WebRequest -Uri $Url -OutFile $OutFile -Headers @{ "User-Agent" = $UserAgent } -UseBasicParsing
+        Invoke-WebRequest -Uri $Url -OutFile $OutFile -Headers @{ "User-Agent" = $UserAgent } -TimeoutSec 120 -UseBasicParsing
     } finally {
         $ProgressPreference = $prevProg
     }

@@ -91,9 +91,9 @@ download_with_progress() {
   local url="$1" out="$2" label="${3:-downloading}"
   if [ -t 2 ]; then
     printf '  -> %s\n' "$label" >&2
-    curl -fL --progress-bar -o "$out" "$url"
+    curl -fL --progress-bar --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 -o "$out" "$url"
   else
-    curl -fsSL -o "$out" "$url"
+    curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 -o "$out" "$url"
   fi
 }
 
@@ -393,7 +393,7 @@ setup_rapidocr() {
   log_info "[3/5] rapidocr-onnxruntime をダウンロード・インストールします..."
   local pip_prog="off"
   [ -t 2 ] && pip_prog="on"
-  "$venv_py" -m pip install --no-cache-dir --upgrade --progress-bar "$pip_prog" rapidocr-onnxruntime
+  "$venv_py" -m pip install --no-cache-dir --upgrade --prefer-binary --timeout 60 --retries 3 --disable-pip-version-check --progress-bar "$pip_prog" rapidocr-onnxruntime
 
   log_info "[4/5] rapidocr-onnxruntime のモデル初期化と実動作を確認します..."
   "$venv_py" -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('RAPIDOCR_OK')" | grep -q "RAPIDOCR_OK"

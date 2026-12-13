@@ -326,9 +326,9 @@ function Invoke-DownloadWithProgress {
         $ErrorActionPreference = 'Continue'
         if ($isTty) {
             Write-Host "  -> $Label" -ForegroundColor DarkCyan
-            & $curlExe.Source -fL --progress-bar -A $UserAgent -o $OutFile $Url
+            & $curlExe.Source -fL --progress-bar --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 -A $UserAgent -o $OutFile $Url
         } else {
-            & $curlExe.Source -fsSL -A $UserAgent -o $OutFile $Url
+            & $curlExe.Source -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 5 -A $UserAgent -o $OutFile $Url
         }
         $code = $LASTEXITCODE
         $ErrorActionPreference = $prevEAP
@@ -340,7 +340,7 @@ function Invoke-DownloadWithProgress {
     $prevProg = $ProgressPreference
     $ProgressPreference = if ($isTty) { 'Continue' } else { 'SilentlyContinue' }
     try {
-        Invoke-WebRequest -Uri $Url -OutFile $OutFile -Headers @{ "User-Agent" = $UserAgent } -UseBasicParsing
+        Invoke-WebRequest -Uri $Url -OutFile $OutFile -Headers @{ "User-Agent" = $UserAgent } -TimeoutSec 120 -UseBasicParsing
     } finally {
         $ProgressPreference = $prevProg
     }
@@ -349,7 +349,8 @@ function Invoke-DownloadWithProgress {
 function Wait-ProcessWithSpinner {
     param(
         [System.Diagnostics.Process]$Process,
-        [string]$Label = "処理中"
+        [string]$Label = "処理中",
+        [int]$TimeoutSec = 0
     )
     # Cache process handle before exit so Windows PowerShell 5.1 always populates $Process.ExitCode
     try { $null = $Process.Handle } catch {}
@@ -357,14 +358,25 @@ function Wait-ProcessWithSpinner {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $frames = @('|', '/', '-', '\')
     $idx = 0
+    $timedOut = $false
     while (-not $Process.HasExited) {
+        $sec = [int]$sw.Elapsed.TotalSeconds
+        if ($TimeoutSec -gt 0 -and $sec -ge $TimeoutSec) {
+            $timedOut = $true
+            try { $Process.Kill() } catch {}
+            break
+        }
         if ($isTty) {
-            $sec = [int]$sw.Elapsed.TotalSeconds
             $ch = $frames[$idx % $frames.Count]
             Write-Host -NoNewline ("`r  [$ch] $Label... (経過: ${sec}秒)   ") -ForegroundColor DarkCyan
             $idx++
         }
         Start-Sleep -Milliseconds 250
+    }
+    if ($timedOut) {
+        $sw.Stop()
+        if ($isTty) { Write-Host "" }
+        throw "$Label がタイムアウトしました (${TimeoutSec}秒超過)。ネットワークやセキュリティソフトの干渉を確認してください。"
     }
     $Process.WaitForExit()
     try { $Process.Refresh() } catch {}
@@ -377,6 +389,50 @@ function Wait-ProcessWithSpinner {
     }
     if ($null -eq $Process.ExitCode) { return 0 }
     return [int]$Process.ExitCode
+}
+
+function Test-OllamaModelInstalled {
+    param(
+        [string]$ModelName,
+        [string]$BaseUrl = "http://127.0.0.1:11434"
+    )
+    if ([string]::IsNullOrWhiteSpace($ModelName)) { return $false }
+    try {
+        $resp = Invoke-RestMethod -Uri "$BaseUrl/api/tags" -TimeoutSec 5 -ErrorAction Stop
+        if (-not $resp -or -not $resp.models) { return $false }
+        $want = $ModelName.Trim().ToLowerInvariant()
+        foreach ($m in @($resp.models)) {
+            $mName = "$($m.name)".Trim().ToLowerInvariant()
+            if ($mName -eq $want -or $mName -eq "${want}:latest") {
+                return $true
+            }
+        }
+    } catch {}
+    return $false
+}
+
+function Resolve-RapidOcrTextModel {
+    param(
+        [string]$RequestedModel = "",
+        [string]$ExistingModel = "",
+        [bool]$ExistingInstalled = $false,
+        [double]$RamGB = 0.0,
+        [double]$VramGB = 0.0
+    )
+    if (-not [string]::IsNullOrWhiteSpace($RequestedModel)) {
+        return $RequestedModel.Trim()
+    }
+    # Reuse existing configured model ONLY if it is already installed OR is not a heavy vision (*vl*) model
+    if (-not [string]::IsNullOrWhiteSpace($ExistingModel)) {
+        $ex = $ExistingModel.Trim()
+        if ($ExistingInstalled -or ($ex -notmatch '(?i)(vl:|vision|llava|minicpm-v)')) {
+            return $ex
+        }
+    }
+    if ($RamGB -ge 12.0 -or $VramGB -ge 4.0) {
+        return "qwen2.5:3b"
+    }
+    return "qwen2.5:1.5b"
 }
 
 function Test-SafePathForPurge {
@@ -1507,20 +1563,24 @@ function Invoke-OcrAutoSetup {
         return
     }
 
-    Write-SetupLog "INFO" "OCR モデル '$targetModel' を取得します（初回は数GBのダウンロードに数分かかります）..."
-    $env:OLLAMA_HOST = "127.0.0.1:11434"
-    $swPull = [System.Diagnostics.Stopwatch]::StartNew()
-    $prevPullEAP = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    & $exe pull $targetModel
-    $pullExit = $LASTEXITCODE
-    $ErrorActionPreference = $prevPullEAP
-    $swPull.Stop()
-    if ($pullExit -ne 0) {
-        Write-SetupLog "WARN" "ollama pull $targetModel に失敗しました (exit code: $pullExit)。後で再実行してください。"
-        return
+    if (Test-OllamaModelInstalled -ModelName $targetModel) {
+        Write-SetupLog "INFO" "OCR モデル '$targetModel' はすでに Ollama へ導入済みのためダウンロードをスキップします。"
+    } else {
+        Write-SetupLog "INFO" "OCR モデル '$targetModel' を取得します（初回は数GBのダウンロードに数分かかります）..."
+        $env:OLLAMA_HOST = "127.0.0.1:11434"
+        $swPull = [System.Diagnostics.Stopwatch]::StartNew()
+        $prevPullEAP = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & $exe pull $targetModel
+        $pullExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevPullEAP
+        $swPull.Stop()
+        if ($pullExit -ne 0) {
+            Write-SetupLog "WARN" "ollama pull $targetModel に失敗しました (exit code: $pullExit)。後で再実行してください。"
+            return
+        }
+        Write-SetupLog "INFO" "OCR モデル '$targetModel' の取得が完了しました (所要: $([int][Math]::Round($swPull.Elapsed.TotalSeconds))秒)。"
     }
-    Write-SetupLog "INFO" "OCR モデル '$targetModel' の取得が完了しました (所要: $([int][Math]::Round($swPull.Elapsed.TotalSeconds))秒)。"
 
     if (Test-Path $CfgPath) {
         [void](Set-ConfigOcrModel -CfgPath $CfgPath -ModelName $targetModel)
@@ -1668,7 +1728,7 @@ function Install-PortablePython {
             throw "tar.exe が見つかりません（Windows 10/11 標準の tar.exe が必要です）。"
         }
         $tarProc = Start-Process -FilePath $tarExe.Source -ArgumentList @("-xzf", "`"$tarPath`"", "-C", "`"$TargetInstallDir`"") -NoNewWindow -PassThru
-        $tarExit = Wait-ProcessWithSpinner -Process $tarProc -Label "ポータブル Python を展開中"
+        $tarExit = Wait-ProcessWithSpinner -Process $tarProc -Label "ポータブル Python を展開中" -TimeoutSec 180
         if ($tarExit -ne 0 -or -not (Test-Path $pyExe)) {
             throw "ポータブル Python の展開に失敗しました (exit code: $tarExit, expected: $pyExe)"
         }
@@ -1697,7 +1757,7 @@ function Invoke-RapidOcrSetup {
     Write-SetupLog "INFO" "[2/5] 専用仮想環境 ($venvDir) を確認・作成します..."
     if (-not (Test-Path $venvPy)) {
         $venvProc = Start-Process -FilePath $portablePy -ArgumentList @("-m", "venv", "`"$venvDir`"") -NoNewWindow -PassThru
-        $venvExit = Wait-ProcessWithSpinner -Process $venvProc -Label "Python 仮想環境 (venv) を作成中"
+        $venvExit = Wait-ProcessWithSpinner -Process $venvProc -Label "Python 仮想環境 (venv) を作成中" -TimeoutSec 180
         if ($venvExit -ne 0 -or -not (Test-Path $venvPy)) {
             throw "Python 仮想環境 ($venvDir) の作成に失敗しました (exit code: $venvExit)。"
         }
@@ -1707,7 +1767,7 @@ function Invoke-RapidOcrSetup {
     $pipProgArg = if (Test-IsInteractiveConsole) { "on" } else { "off" }
     $prevPipEAP = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & $venvPy -m pip install --no-cache-dir --upgrade --progress-bar $pipProgArg rapidocr-onnxruntime
+    & $venvPy -m pip install --no-cache-dir --upgrade --prefer-binary --timeout 60 --retries 3 --disable-pip-version-check --progress-bar $pipProgArg rapidocr-onnxruntime
     $pipExit = $LASTEXITCODE
     $ErrorActionPreference = $prevPipEAP
     if ($pipExit -ne 0) {
@@ -1715,17 +1775,20 @@ function Invoke-RapidOcrSetup {
     }
 
     Write-SetupLog "INFO" "[4/5] RapidOCR 推論モデル初期化と動作確認を行います（初回はモデル取得に十数秒かかります）..."
-    $swChk = [System.Diagnostics.Stopwatch]::StartNew()
-    $prevChkEAP = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $chk = (& $venvPy -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('RAPIDOCR_OK')" 2>&1 | Out-String).Trim()
-    $chkExit = $LASTEXITCODE
-    $ErrorActionPreference = $prevChkEAP
-    $swChk.Stop()
-    if ($chkExit -ne 0 -or $chk -notmatch 'RAPIDOCR_OK') {
-        throw "rapidocr-onnxruntime の動作確認に失敗しました: $chk"
+    $chkOutFile = Join-Path $env:TEMP ("otokuman-rapidocr-chk-" + [Guid]::NewGuid().ToString("N") + ".out")
+    $chkErrFile = Join-Path $env:TEMP ("otokuman-rapidocr-chk-" + [Guid]::NewGuid().ToString("N") + ".err")
+    try {
+        $chkProc = Start-Process -FilePath $venvPy -ArgumentList @("-X", "utf8", "-c", "`"from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('RAPIDOCR_OK')`"") -NoNewWindow -PassThru -RedirectStandardOutput $chkOutFile -RedirectStandardError $chkErrFile
+        $chkExit = Wait-ProcessWithSpinner -Process $chkProc -Label "RapidOCR 推論モデルを初期化・検証中" -TimeoutSec 180
+        $chkStdOut = if (Test-Path $chkOutFile) { Get-Content -Path $chkOutFile -Raw -ErrorAction SilentlyContinue } else { "" }
+        $chkStdErr = if (Test-Path $chkErrFile) { Get-Content -Path $chkErrFile -Raw -ErrorAction SilentlyContinue } else { "" }
+        $chk = ("$chkStdOut`n$chkStdErr").Trim()
+        if ($chkExit -ne 0 -or $chk -notmatch 'RAPIDOCR_OK') {
+            throw "rapidocr-onnxruntime の動作確認に失敗しました (exit=$chkExit): $chk"
+        }
+    } finally {
+        Remove-Item -Path $chkOutFile, $chkErrFile -Force -ErrorAction SilentlyContinue
     }
-    Write-SetupLog "INFO" "rapidocr-onnxruntime 動作確認 OK (所要: $([int][Math]::Round($swChk.Elapsed.TotalSeconds))秒)"
 
     Write-SetupLog "INFO" "[5/5] アクセス権限と config.yaml の反映を行います..."
 
@@ -1733,8 +1796,12 @@ function Invoke-RapidOcrSetup {
     foreach ($aclDir in @($pyDir, $venvDir)) {
         if (Test-Path $aclDir) {
             try {
-                icacls $aclDir /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" "Users:(OI)(CI)RX" /T /Q | Out-Null
-            } catch {}
+                $aclLeaf = Split-Path -Leaf $aclDir
+                $aclProc = Start-Process -FilePath "icacls.exe" -ArgumentList @("`"$aclDir`"", "/grant:r", "`"SYSTEM:(OI)(CI)F`"", "`"Administrators:(OI)(CI)F`"", "`"${ServiceAccount}:(OI)(CI)RX`"", "`"Users:(OI)(CI)RX`"", "/T", "/Q") -NoNewWindow -PassThru -RedirectStandardOutput "NUL" -RedirectStandardError "NUL"
+                [void](Wait-ProcessWithSpinner -Process $aclProc -Label "アクセス権限を反映中 ($aclLeaf)" -TimeoutSec 300)
+            } catch {
+                Write-SetupLog "WARN" "$aclDir のアクセス権限設定中に警告が発生しました: $($_.Exception.Message)"
+            }
         }
     }
 
@@ -1759,32 +1826,30 @@ function Invoke-RapidOcrSetup {
                 if ($mLine -and $mLine.Matches.Count -gt 0 -and $mLine.Matches[0].Groups.Count -gt 1) {
                     $existingModel = $mLine.Matches[0].Groups[1].Value
                 }
-                $textModel = $OcrModel
-                if (-not $textModel) {
-                    if ($existingModel) {
-                        $textModel = $existingModel
-                        Write-SetupLog "INFO" "既存の Ollama モデル ($existingModel) を RapidOCR 文字起こし結果の項目分析に利用します。"
-                    } else {
-                        $hw = Get-RecommendedOcrModel -ModelsDir $OllamaModelsDir
-                        $textModel = if ($hw.RamGB -ge 12.0 -or $hw.VramGB -ge 4.0) { "qwen2.5:3b" } else { "qwen2.5:1.5b" }
-                        Write-SetupLog "INFO" "ハイブリッド項目分析用に軽量テキスト LLM '$textModel' を自動選択しました。"
-                    }
-                }
                 if (Ensure-OllamaRunning -OllamaExePath $olExe) {
-                    Write-SetupLog "INFO" "軽量テキスト分析モデル '$textModel' を確認・取得します..."
-                    $env:OLLAMA_HOST = "127.0.0.1:11434"
-                    $swTextPull = [System.Diagnostics.Stopwatch]::StartNew()
-                    $prevTPullEAP = $ErrorActionPreference
-                    $ErrorActionPreference = 'Continue'
-                    & $olExe pull $textModel
-                    $tPullExit = $LASTEXITCODE
-                    $ErrorActionPreference = $prevTPullEAP
-                    $swTextPull.Stop()
-                    if ($tPullExit -eq 0) {
+                    $existingInstalled = Test-OllamaModelInstalled -ModelName $existingModel
+                    $hw = Get-RecommendedOcrModel -ModelsDir $OllamaModelsDir
+                    $textModel = Resolve-RapidOcrTextModel -RequestedModel $OcrModel -ExistingModel $existingModel -ExistingInstalled $existingInstalled -RamGB $hw.RamGB -VramGB $hw.VramGB
+                    if (Test-OllamaModelInstalled -ModelName $textModel) {
+                        Write-SetupLog "INFO" "軽量テキスト分析モデル '$textModel' はすでに Ollama に導入済みのためダウンロードをスキップします。"
                         [void](Set-ConfigOcrModel -CfgPath $CfgPath -ModelName $textModel)
-                        Write-SetupLog "INFO" "config.yaml の ocr.model を '$textModel' に設定しました（所要: $([int][Math]::Round($swTextPull.Elapsed.TotalSeconds))秒 / RapidOCR + Ollama ハイブリッド構成）。"
+                        Write-SetupLog "INFO" "config.yaml の ocr.model を '$textModel' に設定しました（RapidOCR + Ollama ハイブリッド構成）。"
                     } else {
-                        Write-SetupLog "WARN" "ollama pull $textModel に失敗しました（RapidOCR + ルール解析でそのまま動作します）。"
+                        Write-SetupLog "INFO" "軽量テキスト分析モデル '$textModel' を取得します（初回は 1〜2GB のダウンロードに数分かかります。Ollama 不要なら -SkipOllama で数秒完了します）..."
+                        $env:OLLAMA_HOST = "127.0.0.1:11434"
+                        $swTextPull = [System.Diagnostics.Stopwatch]::StartNew()
+                        $prevTPullEAP = $ErrorActionPreference
+                        $ErrorActionPreference = 'Continue'
+                        & $olExe pull $textModel
+                        $tPullExit = $LASTEXITCODE
+                        $ErrorActionPreference = $prevTPullEAP
+                        $swTextPull.Stop()
+                        if ($tPullExit -eq 0) {
+                            [void](Set-ConfigOcrModel -CfgPath $CfgPath -ModelName $textModel)
+                            Write-SetupLog "INFO" "config.yaml の ocr.model を '$textModel' に設定しました（所要: $([int][Math]::Round($swTextPull.Elapsed.TotalSeconds))秒 / RapidOCR + Ollama ハイブリッド構成）。"
+                        } else {
+                            Write-SetupLog "WARN" "ollama pull $textModel に失敗しました（RapidOCR + ルール解析でそのまま動作します）。"
+                        }
                     }
                 } else {
                     Write-SetupLog "WARN" "Ollama が未起動のため RapidOCR + ルール解析のみで設定しました（後で設定画面から Ollama 分析モデルを追加できます）。"
@@ -2414,8 +2479,19 @@ if (Test-Path $webappExe) {
     } elseif (-not $WhatIfPreference) {
         [void](Repair-ConfigOcrIndentation -CfgPath $cfgPath)
     }
-    # Auto-detect hardware specs, pick recommended VLM model, pull via Ollama, and write ocr.model to config.yaml
-    Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect ($OcrModel -ne "")
+    # Skip heavy Ollama VLM auto-pull if user already configured RapidOCR (unless -OcrModel was explicitly requested)
+    $alreadyRapidOcr = $false
+    if ((Test-Path $cfgPath) -and (-not $OcrModel)) {
+        if (Select-String -Path $cfgPath -Pattern '^\s*provider:\s*rapidocr\b' -Quiet) {
+            $alreadyRapidOcr = $true
+        }
+    }
+    if ($alreadyRapidOcr) {
+        Write-SetupLog "INFO" "config.yaml で RapidOCR が設定済みのため Ollama VLM 自動取得をスキップします。"
+    } else {
+        # Auto-detect hardware specs, pick recommended VLM model, pull via Ollama, and write ocr.model to config.yaml
+        Invoke-OcrAutoSetup -CfgPath $cfgPath -RequestedModel $OcrModel -ForceSelect ($OcrModel -ne "")
+    }
 }
 
 # Guide cloudflared service setup (interactive token input; NEVER logged)
