@@ -30,6 +30,8 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		"Stop-OtokumanRuntime",
 		"Restart-OtokumanServices",
 		"Show-OtokumanStatus",
+		"Get-InstalledOtokumanVersion",
+		"Show-VersionSummary",
 		"Get-RecommendedOcrModel",
 		"qwen2.5vl:7b",
 		"qwen2.5vl:3b",

@@ -233,6 +233,71 @@ function Stop-OtokumanRuntime {
     }
 }
 
+function Get-InstalledOtokumanVersion {
+    $exe = Join-Path $InstallDir "otokuman.exe"
+    if (-not (Test-Path $exe)) {
+        return "(未導入)"
+    }
+    try {
+        $out = (& $exe version 2>$null | Out-String).Trim()
+        if ($out -match '^otokuman\s+(\S+)') {
+            return $Matches[1]
+        }
+        if ($out) { return $out }
+    } catch {}
+    return "(取得失敗)"
+}
+
+function Show-VersionSummary {
+    param([string]$BeforeVersion = "", [string]$CfgPath = "", [string]$ExpectedVersion = "")
+
+    $exe = Join-Path $InstallDir "otokuman.exe"
+    $binFull = "(未導入)"
+    $binShort = "(未導入)"
+    if (Test-Path $exe) {
+        try {
+            $binFull = (& $exe version 2>$null | Out-String).Trim()
+            if ($binFull -match '^otokuman\s+(\S+)') {
+                $binShort = $Matches[1]
+            } elseif ($binFull) {
+                $binShort = $binFull
+            }
+        } catch {
+            $binFull = "(取得失敗)"
+            $binShort = "(取得失敗)"
+        }
+    }
+
+    $port = Get-ConfiguredPort -CfgPath $CfgPath
+    $liveVer = "(応答なし)"
+    try {
+        $hz = Invoke-RestMethod -Uri "http://127.0.0.1:$port/healthz" -TimeoutSec 3
+        if ($hz -and $hz.version) {
+            $liveVer = "$($hz.version)"
+        }
+    } catch {}
+
+    Write-Host ""
+    Write-Host "============================================================" -ForegroundColor Cyan
+    Write-Host "otokuman バージョン確認:" -ForegroundColor Cyan
+    if ($BeforeVersion) {
+        Write-Host "  更新前バージョン         : $BeforeVersion"
+    }
+    Write-Host "  インストール済みバイナリ : $binFull"
+    if ($ExpectedVersion) {
+        if ($liveVer -eq $ExpectedVersion) {
+            Write-Host "  稼働中サービス (/healthz): $liveVer  [更新確認 OK]" -ForegroundColor Green
+        } else {
+            Write-Host "  稼働中サービス (/healthz): $liveVer  [警告: 期待 $ExpectedVersion と不一致]" -ForegroundColor Red
+        }
+    } elseif ($liveVer -ne "(応答なし)" -and $binShort -eq $liveVer) {
+        Write-Host "  稼働中サービス (/healthz): $liveVer  [一致 OK]" -ForegroundColor Green
+    } else {
+        Write-Host "  稼働中サービス (/healthz): $liveVer" -ForegroundColor Yellow
+    }
+    Write-Host "============================================================" -ForegroundColor Cyan
+}
+
 function Ensure-ServicesRegistered {
     $webappExe = Join-Path $InstallDir "otokuman.exe"
     $updaterExe = Join-Path $InstallDir "updater.exe"
@@ -708,6 +773,7 @@ if (($Start -or $Restart) -and (-not $ForceUpgrade) -and (-not $SetupOcr) -and (
         Start-OtokumanServices -CfgPath $cfgPath
         Write-SetupLog "INFO" "サービス起動が完了しました。"
     }
+    Show-VersionSummary -CfgPath $cfgPath
     Show-AccessURLs $cfgPath
     exit 0
 }
@@ -739,7 +805,8 @@ if ($ForceUpgrade) {
         }
     }
 
-    Write-SetupLog "INFO" "対象リリース: $tag (既存 DB・設定・画像は保持します)"
+    $beforeVer = Get-InstalledOtokumanVersion
+    Write-SetupLog "INFO" "対象リリース: $tag / 現在の導入バージョン: $beforeVer (既存 DB・設定・画像は保持します)"
     if ($WhatIfPreference) {
         Write-Host "WhatIf: $tag をダウンロード・SHA-256 検証・selftest 後、$InstallDir のバイナリを強制更新します。"
         exit 0
@@ -840,8 +907,9 @@ if ($ForceUpgrade) {
         Write-SetupLog "INFO" "アップデート反映のためサービスを再起動します..."
         Restart-OtokumanServices -CfgPath (Join-Path $DataDir "config.yaml") -ExpectedVersion $tag
 
+        Show-VersionSummary -BeforeVersion $beforeVer -CfgPath (Join-Path $DataDir "config.yaml") -ExpectedVersion $tag
         Show-AccessURLs (Join-Path $DataDir "config.yaml")
-        Write-SetupLog "INFO" "強制アップグレード ($tag) とサービス再起動が完了しました。"
+        Write-SetupLog "INFO" "強制アップグレード ($beforeVer -> $tag) とサービス再起動が完了しました。"
     } finally {
         Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -1065,6 +1133,7 @@ if (-not (Test-Path $InstallDir)) {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     }
 }
+$beforeVer = Get-InstalledOtokumanVersion
 if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
     # Stop running services and any stray manual processes before replacing executables on Windows
     Stop-OtokumanRuntime
@@ -1151,6 +1220,7 @@ if ((Test-Path $webappExe) -and -not $WhatIfPreference) {
     Write-SetupLog "INFO" "セットアップ反映のためサービスを再起動します..."
     Restart-OtokumanServices -CfgPath (Join-Path $DataDir "config.yaml")
 
+    Show-VersionSummary -BeforeVersion $beforeVer -CfgPath (Join-Path $DataDir "config.yaml")
     Show-AccessURLs (Join-Path $DataDir "config.yaml")
 }
 
