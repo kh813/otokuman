@@ -98,7 +98,7 @@ func Default() *Config {
 		},
 		Auth: AuthConfig{
 			Mode:          "none",
-			TeamDomain:    "yourteam.cloudflareaccess.com",
+			TeamDomain:    "",
 			Audience:      "",
 			AllowedEmails: []string{},
 		},

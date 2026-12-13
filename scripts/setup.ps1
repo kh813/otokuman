@@ -16,6 +16,8 @@ param(
     [switch]$PurgeData,
     [Alias('-force-upgrade', 'force-upgrade')]
     [switch]$ForceUpgrade,
+    [Alias('-reset-config', 'reset-config')]
+    [switch]$ResetConfig,
     [string]$TargetVersion = "",
     [string]$InstallDir = "$env:ProgramFiles\otokuman",
     [string]$DataDir = "$env:ProgramData\otokuman",
@@ -242,27 +244,64 @@ if ($ForceUpgrade) {
         Copy-Item -Path $newWeb -Destination (Join-Path $InstallDir "otokuman.exe") -Force
         Copy-Item -Path $newUpd -Destination (Join-Path $InstallDir "updater.exe") -Force
 
-        # Also update setup.ps1 and config.yaml.example next to the current script if available in ZIP
+        # Also update setup.ps1 and config.yaml.example next to the current script and in DATA_DIR
         $newSetup = Join-Path $extractDir "scripts\setup.ps1"
         if ((Test-Path $newSetup) -and $PSCommandPath -and (Test-Path $PSCommandPath)) {
             Copy-Item -Path $newSetup -Destination $PSCommandPath -Force
         }
         $newExample = Join-Path $extractDir "config.yaml.example"
-        if ((Test-Path $newExample) -and $PSScriptRoot) {
-            $rootDir = Split-Path -Parent $PSScriptRoot
-            if ($rootDir -and (Test-Path $rootDir)) {
-                Copy-Item -Path $newExample -Destination (Join-Path $rootDir "config.yaml.example") -Force
+        if (Test-Path $newExample) {
+            if ($PSScriptRoot) {
+                $rootDir = Split-Path -Parent $PSScriptRoot
+                if ($rootDir -and (Test-Path $rootDir)) {
+                    Copy-Item -Path $newExample -Destination (Join-Path $rootDir "config.yaml.example") -Force
+                }
+            }
+            if (Test-Path $DataDir) {
+                Copy-Item -Path $newExample -Destination (Join-Path $DataDir "config.yaml.example") -Force
+            }
+            if ($ResetConfig) {
+                $cfgDest = Join-Path $DataDir "config.yaml"
+                if (Test-Path $cfgDest) {
+                    Remove-Item -Path $cfgDest -Force
+                }
+                Copy-Item -Path $newExample -Destination $cfgDest -Force
+                Write-SetupLog "INFO" "-ResetConfig により config.yaml を最新の config.yaml.example で上書きしました。"
             }
         }
 
         Set-LanFirewallRule
 
-        if ($wasWebRunning) { Start-Service -Name $WebappServiceName -ErrorAction SilentlyContinue }
-        if ($wasUpdRunning) { Start-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue }
+        # Always start services after upgrade so the web app is immediately accessible on LAN IP
+        foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
+            $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+            if ($svcObj) {
+                try {
+                    if ($svcObj.Status -eq 'Running') {
+                        Restart-Service -Name $svcName -Force -ErrorAction Stop
+                    } else {
+                        Start-Service -Name $svcName -ErrorAction Stop
+                    }
+                    Write-SetupLog "INFO" "サービス ($svcName) を起動しました。"
+                } catch {
+                    Write-SetupLog "WARN" "サービス ($svcName) の起動に失敗しました: $($_.Exception.Message)"
+                }
+            }
+        }
 
         $installedWeb = Join-Path $InstallDir "otokuman.exe"
         & $installedWeb version
         & $installedWeb check
+
+        # Quick local healthz check after service start
+        Start-Sleep -Seconds 2
+        try {
+            $hz = Invoke-RestMethod -Uri "http://127.0.0.1:8080/healthz" -TimeoutSec 5
+            Write-SetupLog "INFO" "ヘルスチェック OK (/healthz status=$($hz.status))"
+        } catch {
+            Write-SetupLog "WARN" "/healthz にまだ応答がありません（サービス起動中の可能性があります）。"
+        }
+
         Show-AccessURLs (Join-Path $DataDir "config.yaml")
         Write-SetupLog "INFO" "強制アップグレード ($tag) が完了しました。"
     } finally {
@@ -581,12 +620,29 @@ if ((Test-Path $webappExe) -and -not $WhatIfPreference) {
     Write-SetupLog "INFO" "otokuman.exe check を実行します..."
     & $webappExe check
 
+    if ($BinarySourceDir) {
+        $srcExample = Join-Path $BinarySourceDir "config.yaml.example"
+        if (Test-Path $srcExample) {
+            Copy-Item -Path $srcExample -Destination (Join-Path $DataDir "config.yaml.example") -Force
+            if ($ResetConfig -and $PSCmdlet.ShouldProcess((Join-Path $DataDir "config.yaml"), "config.yaml を config.yaml.example で上書き")) {
+                $cfgDest = Join-Path $DataDir "config.yaml"
+                if (Test-Path $cfgDest) { Remove-Item -Path $cfgDest -Force }
+                Copy-Item -Path $srcExample -Destination $cfgDest -Force
+                Write-SetupLog "INFO" "-ResetConfig により config.yaml を config.yaml.example で上書きしました。"
+            }
+        }
+    }
+
     # Start services automatically so the app is immediately reachable via local / LAN IP
     foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
-        if ($svcObj -and $svcObj.Status -ne 'Running') {
+        if ($svcObj) {
             try {
-                Start-Service -Name $svcName -ErrorAction Stop
+                if ($svcObj.Status -eq 'Running') {
+                    Restart-Service -Name $svcName -Force -ErrorAction Stop
+                } else {
+                    Start-Service -Name $svcName -ErrorAction Stop
+                }
                 Write-SetupLog "INFO" "サービス ($svcName) を起動しました。"
             } catch {
                 Write-SetupLog "WARN" "サービス ($svcName) の自動起動に失敗しました（config.yaml の設定を確認してください）: $($_.Exception.Message)"

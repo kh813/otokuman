@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.0.8 (2026-12-13)
+
+- `config.yaml.example` の既定値から未設定時の Cloudflare ダミードメインを除去 (`team_domain: ""`) し、ローカル／LAN IP アクセス向け設定を明確化
+- `scripts/setup.ps1` に `-ResetConfig` (`--reset-config`) を追加し、`--force-upgrade` 時に `otokuman` / `otokuman-updater` サービスを自動起動して `/healthz` 応答と LAN IP アクセス URL を表示するよう改善
+
 ## v0.0.7 (2026-12-13)
 
 - ローカル／同一 LAN 内の IP からそのままアクセスできるよう既定設定を `server.listen: "0.0.0.0:8080"`・`auth.mode: none` に変更（Cloudflare Access JWT 認証は `auth.mode: cf_access` で引き続き任意有効化可能）
