@@ -149,6 +149,10 @@ func TestMobileCameraAndPCPhotoUIInAppJS(t *testing.T) {
 		`id="photo-input" accept="image/*"`,
 		"URL.createObjectURL",
 		`id="btn-banner-ocr"`,
+		"renderOcrProgress",
+		"文字起こし中...",
+		"ocr-elapsed-sec",
+		"ocr-progress-bar-indeterminate",
 	}
 	for _, tok := range required {
 		if !strings.Contains(js, tok) {

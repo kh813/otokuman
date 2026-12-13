@@ -211,9 +211,13 @@ func (p *OllamaProvider) Extract(ctx context.Context, jpegBytes []byte, categori
 	payload := map[string]any{
 		"model":      model,
 		"stream":     false,
+		"think":      false,
 		"keep_alive": keepAlive,
-		"options":    map[string]any{"temperature": 0},
-		"format":     outputJSONSchema(),
+		"options": map[string]any{
+			"temperature": 0,
+			"num_predict": 512,
+		},
+		"format": outputJSONSchema(),
 		"messages": []map[string]any{
 			{
 				"role":    "user",

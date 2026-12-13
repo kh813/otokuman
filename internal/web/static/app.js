@@ -431,7 +431,7 @@
             <input type="file" id="photo-input" accept="image/*">
             `}
           </div>
-          <div id="upload-status" style="font-size:0.9rem;color:var(--muted);"></div>
+          <div id="upload-status" class="ocr-progress-box hidden" aria-live="polite"></div>
           <div id="dup-warning" class="banner banner-warn hidden" style="margin-top:8px;"></div>
           <div id="ocr-warnings" class="banner banner-warn hidden" style="margin-top:8px;"></div>
         </div>
@@ -562,14 +562,86 @@
       });
     }
 
+    let ocrElapsedTimer = null;
+    let lastOcrRenderKey = '';
+
+    function stopOcrElapsedTimer() {
+      if (ocrElapsedTimer) {
+        clearInterval(ocrElapsedTimer);
+        ocrElapsedTimer = null;
+      }
+    }
+
+    function renderOcrProgress(mode, title, detail, startedAtMs) {
+      const statusEl = document.getElementById('upload-status');
+      if (!statusEl) return;
+      const elapsedSec = startedAtMs ? Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)) : 0;
+      const renderKey = `${mode}|${title}|${detail}`;
+      if (mode === 'busy' && renderKey === lastOcrRenderKey) {
+        const secEl = document.getElementById('ocr-elapsed-sec');
+        if (secEl) secEl.textContent = String(elapsedSec);
+        return;
+      }
+      lastOcrRenderKey = renderKey;
+      statusEl.classList.remove('hidden', 'ocr-progress-busy', 'ocr-progress-done', 'ocr-progress-warn');
+
+      if (mode === 'busy') {
+        statusEl.classList.add('ocr-progress-busy');
+        statusEl.innerHTML = `
+          <div class="ocr-progress-row">
+            <span class="spinner" aria-hidden="true"></span>
+            <div class="ocr-progress-text">
+              <strong>${esc(title)}</strong>
+              <div class="ocr-progress-detail">${esc(detail)}（経過: <span id="ocr-elapsed-sec">${elapsedSec}</span>秒）</div>
+            </div>
+          </div>
+          <div class="ocr-progress-bar"><div class="ocr-progress-bar-indeterminate"></div></div>
+        `;
+      } else if (mode === 'done') {
+        statusEl.classList.add('ocr-progress-done');
+        statusEl.innerHTML = `
+          <div class="ocr-progress-row">
+            <span aria-hidden="true">✅</span>
+            <div class="ocr-progress-text">
+              <strong>${esc(title)}（${elapsedSec}秒）</strong>
+              <div class="ocr-progress-detail">${esc(detail)}</div>
+            </div>
+          </div>
+        `;
+      } else {
+        statusEl.classList.add('ocr-progress-warn');
+        statusEl.innerHTML = `
+          <div class="ocr-progress-row">
+            <span aria-hidden="true">⚠️</span>
+            <div class="ocr-progress-text">
+              <strong>${esc(title)}</strong>
+              <div class="ocr-progress-detail">${esc(detail)}</div>
+            </div>
+          </div>
+        `;
+      }
+    }
+
     async function handlePhotoFileSelected(inputEl) {
       const file = inputEl.files && inputEl.files[0];
       if (!file) return;
-      const statusEl = document.getElementById('upload-status');
       const dupEl = document.getElementById('dup-warning');
       const warnEl = document.getElementById('ocr-warnings');
+      const startedAt = Date.now();
 
-      statusEl.textContent = '画像を最適化してアップロード中...';
+      stopOcrElapsedTimer();
+      let currentTitle = '画像を最適化してアップロード中...';
+      let currentDetail = 'しばらくお待ちください';
+      renderOcrProgress('busy', currentTitle, currentDetail, startedAt);
+      ocrElapsedTimer = setInterval(() => {
+        const secEl = document.getElementById('ocr-elapsed-sec');
+        if (secEl) {
+          secEl.textContent = String(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+        } else {
+          stopOcrElapsedTimer();
+        }
+      }, 1000);
+
       try {
         const prepared = await convertAndResizeImage(file, 1600);
         const fd = new FormData();
@@ -586,14 +658,31 @@
         }
 
         // Start async OCR
-        statusEl.textContent = 'バーコード・文字を自動読み取り中...（手動入力もそのまま行えます）';
+        currentTitle = '文字起こし中...';
+        currentDetail = 'バーコード・券面の文字を AI で読み取っています（この間に手動入力もできます）';
+        renderOcrProgress('busy', currentTitle, currentDetail, startedAt);
         const job = await apiFetch(`/api/uploads/${upRes.image.id}/ocr`, { method: 'POST' });
 
         // Poll OCR job
-        for (let i = 0; i < 120; i++) {
+        let finished = false;
+        for (let i = 0; i < 180; i++) {
           await new Promise((r) => setTimeout(r, 1000));
           const st = await apiFetch(`/api/ocr/${job.job_id}`);
+          if (st.status === 'queued') {
+            currentTitle = '文字起こし待機中...';
+            currentDetail = '前の読み取り処理の完了を待っています（手動入力もそのまま行えます）';
+            renderOcrProgress('busy', currentTitle, currentDetail, startedAt);
+            continue;
+          }
+          if (st.status === 'running') {
+            currentTitle = '文字起こし中...';
+            currentDetail = 'バーコード・券面の文字を AI で読み取っています（手動入力もそのまま行えます）';
+            renderOcrProgress('busy', currentTitle, currentDetail, startedAt);
+            continue;
+          }
           if (st.status === 'done' || st.status === 'failed') {
+            finished = true;
+            stopOcrElapsedTimer();
             if (st.result) {
               const r = st.result;
               if (r.issuer && !document.getElementById('v-issuer').value) document.getElementById('v-issuer').value = r.issuer;
@@ -620,17 +709,25 @@
                 warnEl.textContent = r.warnings.join(' / ');
                 warnEl.classList.remove('hidden');
               }
-              statusEl.textContent = r.fallback_manual
-                ? '自動読み取りに失敗しました。元画像を確認しながら手動で入力してください。'
-                : '読み取り完了。元画像と見比べて内容を確認・修正してから登録してください。';
+              if (r.fallback_manual) {
+                renderOcrProgress('warn', '自動読み取りに失敗しました', '元画像を確認しながら手動で入力してください。', startedAt);
+              } else {
+                renderOcrProgress('done', '文字起こし完了', '元画像と見比べて内容を確認・修正してから登録してください。', startedAt);
+                showToast('文字起こしが完了しました');
+              }
             } else {
-              statusEl.textContent = st.error || '自動読み取りに失敗しました。手動入力をご利用ください。';
+              renderOcrProgress('warn', '自動読み取りに失敗しました', st.error || '手動入力をご利用ください。', startedAt);
             }
             break;
           }
         }
+        if (!finished) {
+          stopOcrElapsedTimer();
+          renderOcrProgress('warn', '文字起こしがタイムアウトしました', '処理に時間がかかっています。元画像を見ながら手動入力できます。', startedAt);
+        }
       } catch (err) {
-        statusEl.textContent = err.message;
+        stopOcrElapsedTimer();
+        renderOcrProgress('warn', 'アップロード・読み取りエラー', err.message, startedAt);
       }
       inputEl.value = '';
     }
