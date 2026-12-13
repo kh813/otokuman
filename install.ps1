@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     otokuman Windows ワンライナーインストーラ（Downloads にゴミを残さず単一フォルダへ直接デプロイ）
 .DESCRIPTION
@@ -83,7 +83,7 @@ if ($MyInvocation.InvocationName -eq '.') {
 
 if (-not (Test-InstallIsAdmin)) {
     Write-Host "【エラー】管理者権限の PowerShell で実行してください。" -ForegroundColor Red
-    exit 1
+    return
 }
 
 $osVer = [System.Environment]::OSVersion.Version
@@ -125,7 +125,7 @@ if ($existingSvcDir -and (-not (Test-InstallPathsEqual -A $existingSvcDir -B $In
     } else {
         Write-Host "【エラー】すでに別フォルダ ($existingSvcDir) で otokuman サービスが登録されています。" -ForegroundColor Red
         Write-Host "重複配置を防ぐため中止しました。既存先を更新する場合は -InstallDir `"$existingSvcDir`" を指定するか、先に旧環境で --uninstall を実行してください。" -ForegroundColor Yellow
-        exit 1
+        return
     }
 }
 
@@ -158,7 +158,7 @@ foreach ($u in @($zipAsset.browser_download_url, $chkAsset.browser_download_url)
 
 if ($WhatIfPreference) {
     Write-Host "WhatIf: $tag を一時フォルダへダウンロード・検証し、$InstallDir へ直接展開してセットアップを実行します。"
-    exit 0
+    return
 }
 
 $tmpDir = Join-Path $env:TEMP ("otokuman-install-" + [Guid]::NewGuid().ToString("N"))

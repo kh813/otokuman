@@ -104,6 +104,17 @@ $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $SetupScriptPath))
 $hasUtf8Bom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
 Assert-True $hasUtf8Bom "otokuman-ctl.ps1 が UTF-8 BOM 付きであること（PS 5.1 日本語文字化け防止）"
 
+$installPs1Path = Join-Path (Split-Path -Parent $SetupScriptPath) "install.ps1"
+if (Test-Path $installPs1Path) {
+    $instBytes = [System.IO.File]::ReadAllBytes($installPs1Path)
+    $instHasBom = ($instBytes.Length -ge 3 -and $instBytes[0] -eq 0xEF -and $instBytes[1] -eq 0xBB -and $instBytes[2] -eq 0xBF)
+    Assert-True (-not $instHasBom) "install.ps1 に UTF-8 BOM が付いていないこと（PS 5.1 irm | iex で CmdletBinding エラー防止）"
+    $instRawText = [System.Text.Encoding]::UTF8.GetString($instBytes)
+    $instParseErrs = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($instRawText, [ref]$null, [ref]$instParseErrs)
+    Assert-True ($null -eq $instParseErrs -or $instParseErrs.Count -eq 0) "install.ps1 が iex (ParseInput) で構文エラーなく解析できること"
+}
+
 # ------------------------------------------------------------------
 # 2. 無効オプション・不明引数・スペルミス・矛盾オプションの厳格拒否テスト
 # ------------------------------------------------------------------

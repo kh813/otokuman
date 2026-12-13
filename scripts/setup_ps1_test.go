@@ -89,8 +89,8 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		}
 	}
 
-	// Ensure PowerShell scripts carry single UTF-8 BOM so Windows PowerShell 5.1 never garbles Japanese strings
-	for _, psFile := range []string{"../otokuman-ctl.ps1", "../install.ps1", "setup.Tests.ps1", "verify.ps1"} {
+	// Ensure on-disk PowerShell scripts carry single UTF-8 BOM so Windows PowerShell 5.1 never garbles Japanese strings
+	for _, psFile := range []string{"../otokuman-ctl.ps1", "setup.Tests.ps1", "verify.ps1"} {
 		b, err := os.ReadFile(psFile)
 		if err != nil {
 			t.Fatalf("failed to read %s: %v", psFile, err)
@@ -104,5 +104,18 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		if strings.Contains(string(b), ")?.") {
 			t.Errorf("%s contains PowerShell 7-only null-conditional syntax", psFile)
 		}
+	}
+
+	// install.ps1 is invoked via `irm ... | iex`: MUST NOT have UTF-8 BOM because
+	// Windows PowerShell 5.1 `irm` leaves U+FEFF before [CmdletBinding()] param(...) and fails ParseException!
+	instBytes, err := os.ReadFile("../install.ps1")
+	if err != nil {
+		t.Fatalf("failed to read ../install.ps1: %v", err)
+	}
+	if len(instBytes) >= 3 && instBytes[0] == 0xEF && instBytes[1] == 0xBB && instBytes[2] == 0xBF {
+		t.Errorf("../install.ps1 must NOT have UTF-8 BOM (breaks `irm ... | iex` in Windows PowerShell 5.1)")
+	}
+	if strings.Contains(string(instBytes), ")?.") {
+		t.Errorf("../install.ps1 contains PowerShell 7-only null-conditional syntax")
 	}
 }
