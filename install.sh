@@ -24,7 +24,7 @@ otokuman ワンライナーインストーラ (macOS / Linux)
 オプション:
   --dir, --install-dir <パス>  デプロイ先フォルダ (既定: /opt/otokuman)
   --data-dir <パス>            データ保存先フォルダ (省略時は OS 標準の DATA_DIR)
-  --version <タグ>             インストールするバージョンタグ (例: v0.0.26 / 省略時は最新版)
+  --version <タグ>             インストールするバージョンタグ (例: v0.1.0 / 省略時は最新版)
   --repo <owner/repo>          GitHub リポジトリ (既定: kh813/otokuman)
   --bin-dir <パス>             otokuman-ctl シンボリックリンク配置先 (既定: /usr/local/bin)
   --no-symlink                 PATH 上のシンボリックリンクを作成しない

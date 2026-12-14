@@ -1,4 +1,4 @@
-VERSION ?= v0.5.0-dev
+VERSION ?= v0.1.0-dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 BUILD_TIME ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 UPDATE_REPO ?= kh813/otokuman

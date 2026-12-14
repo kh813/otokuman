@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.0 (2026-12-14)
+
+- **初期 PoC マイルストーンリリース (`0.0.x` → `0.1.0`)**:
+  - 優待券・ポイント残高管理のコア機能（Web UI / PWA・店頭提示画面・符号付き残高履歴・ローカル OCR [RapidOCR + 軽量 Ollama ハイブリッド / VLM]・Webhook 期限通知・自動バックアップ＆復元・署名付きセルフアップデート）と Windows / macOS / Linux のワンライナー導入基盤が実機動作確認を完了
+  - Windows 既定配置を `C:\Program Files\otokuman`（実行ファイル）および `C:\ProgramData\otokuman`（設定・データ分離）として確定
+
 ## v0.0.27 (2026-12-14)
 
 - **Windows 既定のワンライナー導入先を `C:\Program Files\otokuman` へ変更（データ分離先 `C:\ProgramData\otokuman` は継続）**:

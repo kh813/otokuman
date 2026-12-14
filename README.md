@@ -65,7 +65,7 @@ otokuman-ctl --force-upgrade -ResetConfig
 バージョンを指定して強制アップグレード：
 
 ```powershell
-otokuman-ctl --force-upgrade -TargetVersion v0.0.27
+otokuman-ctl --force-upgrade -TargetVersion v0.1.0
 ```
 
 ### 3. サービス管理（再起動・起動・停止・状態確認）
