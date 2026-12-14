@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.1 (2026-12-14)
+
+- **Windows タスクトレイ常駐アプリ (`otokuman-tray.exe`) を追加**:
+  - 純 Go (`CGO_ENABLED=0`, `-H=windowsgui`, Win32 API) で軽量なタスクトレイ常駐ランチャー (`cmd/otokuman-tray`, `internal/tray`) を実装し、`otokuman-win-x64.zip` へ同梱
+  - 稼働状態（緑: 稼働中 / 橙: 一部機能低下 / 赤: 停止中）のリアルタイムアイコン・ツールチップ表示、単一インスタンス排他、`TaskbarCreated` 自動復旧に対応
+  - クリック／右クリックメニューから Web UI 起動、`config.yaml` 編集（関連付けエディタまたは `notepad.exe` フォールバック＋UAC 昇格）、安全な設定再読み込み (`-ReloadConfig`)、サービス操作（再起動／起動／停止／ステータス）、メンテナンス（`check`／アップグレード／RapidOCR／フォルダを開く）を実行可能
+  - `otokuman-ctl.ps1` に `-ReloadConfig` / `-NoTray`、ログオン時自動起動登録 (`HKLM\...\Run`)・アンインストール時解除、通常停止時のトレイ維持・更新時のみロック解除＆再起動を追加
+  - Web UI / 夜間自動アップデータ (`internal/updater`) にも `otokuman-tray.exe` 同期更新と Windows 実行中 exe リネーム退避フォールバックを追加
+
 ## v0.1.0 (2026-12-14)
 
 - **初期 PoC マイルストーンリリース (`0.0.x` → `0.1.0`)**:

@@ -212,19 +212,19 @@
 
 ---
 
-## Phase 9（将来計画）: Windows タスクトレイ常駐アプリ（GUI 管理メニュー）
+## Phase 9: Windows タスクトレイ常駐アプリ（GUI 管理メニュー）
 
 背景:
 - Windows の標準配置として実行ファイルを `C:\Program Files\otokuman`、データ・設定を `C:\ProgramData\otokuman` に分離するため、コマンドラインからの `otokuman-ctl.ps1` 操作や `C:\ProgramData\otokuman\config.yaml` の編集が手間になりやすい。
 - タスクトレイ常駐アイコンから、日常の運用・設定操作をワンクリックで行えるようにする。
 
-### 計画項目
-- [ ] タスクトレイ常駐ランチャー（通知領域アイコン・ステータス表示・自動起動登録）の設計と実装
-- [ ] トレイメニュー（`otokuman-ctl.ps1` 相当の操作をサブメニュー化）
-  - [ ] Web UI をブラウザで開く
-  - [ ] 設定変更（`C:\ProgramData\otokuman\config.yaml` を既定のテキストエディタで開く）
-  - [ ] config 再読み込み（ホットリロード API / シグナルまたは安全な設定再反映）
-  - [ ] サービス制御（再起動 / 起動 / 停止 / 稼働ステータス表示）
-  - [ ] 運用メニュー（アップデート確認・適用、OCR セットアップ、`check`・手動バックアップ、ログ／データフォルダを開く）
-- [ ] 権限分離設計（トレイ常駐プロセスは一般ユーザー権限で動作させ、サービス制御や `C:\Program Files\otokuman` / `C:\ProgramData\otokuman` の管理者操作が必要なときのみ UAC 昇格する）
-- [ ] インストーラ (`install.ps1` / `otokuman-ctl.ps1`) へのトレイ常駐アプリの同梱・アンインストール対応
+### 実装項目
+- [x] タスクトレイ常駐ランチャー（純 Go `CGO_ENABLED=0` + `-H=windowsgui` + Win32 API、単一インスタンス排他、`TaskbarCreated` 自動復旧、状態別カラーアイコン・ツールチップ更新）(`cmd/otokuman-tray`, `internal/tray`)
+- [x] トレイメニュー（`otokuman-ctl.ps1` 相当の操作をサブメニュー化）
+  - [x] Web UI をブラウザで開く
+  - [x] 設定変更（`.yaml` 関連付けエディタまたは `notepad.exe` フォールバックで `C:\ProgramData\otokuman\config.yaml` を開く）
+  - [x] config 再読み込み（`otokuman-ctl.ps1 -ReloadConfig`: `otokuman.exe check` で事前検証 → OK のみサービス再起動反映）
+  - [x] サービス制御（再起動 / 起動 / 停止 / 稼働ステータス表示、トレイ終了時はサービス継続）
+  - [x] 運用メニュー（ヘルスチェック、最新版アップグレード、RapidOCR セットアップ、データ／ログフォルダを開く）
+- [x] 権限分離設計（トレイ常駐プロセスは一般ユーザー権限で動作させ、サービス制御・設定編集・アップグレード等のみ UAC 昇格する）
+- [x] インストーラ (`install.ps1` / `otokuman-ctl.ps1`)・セルフアップデータ (`internal/updater`)・CI/Release (`Makefile`, `verify.ps1`, `release.yml`) への同梱・自動起動登録／解除・ロック回避置換対応

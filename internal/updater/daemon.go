@@ -274,10 +274,14 @@ func (d *Daemon) ExecutePlan(ctx context.Context, planPath string) error {
 	}
 
 	if startErr == nil && healthErr == nil {
-		// Step 8a: Commit update, sync control script in INSTALL_DIR, and clear maintenance mode
+		// Step 8a: Commit update, sync control script & Windows tray helper in INSTALL_DIR, and clear maintenance mode
 		if newCtl, ok, ctlErr := ExtractControlScriptFromZip(plan.ZipPath, extractDir, d.goos); ctlErr == nil && ok {
 			dstCtl := filepath.Join(d.layout.InstallDir, ControlScriptName(d.goos))
 			_ = swapBinary(newCtl, dstCtl)
+		}
+		if newTray, ok, trayErr := ExtractTrayBinaryFromZip(plan.ZipPath, extractDir, d.goos); trayErr == nil && ok {
+			dstTray := filepath.Join(d.layout.InstallDir, "otokuman-tray.exe")
+			_ = swapBinary(newTray, dstTray)
 		}
 
 		d.mu.Lock()
@@ -644,8 +648,13 @@ func swapBinary(src, dst string) error {
 		return err
 	}
 	if err := os.Rename(tmp, dst); err != nil {
-		// On Windows, renaming over an existing file can fail if target exists; remove then rename
-		_ = os.Remove(dst)
+		// On Windows, renaming over an existing file can fail; try direct remove,
+		// and if the target exe is running (e.g. otokuman-tray.exe), rename it aside to .old first.
+		if rmErr := os.Remove(dst); rmErr != nil {
+			oldAside := dst + ".old"
+			_ = os.Remove(oldAside)
+			_ = os.Rename(dst, oldAside)
+		}
 		if err2 := os.Rename(tmp, dst); err2 != nil {
 			_ = os.Remove(tmp)
 			return err2

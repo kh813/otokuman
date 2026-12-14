@@ -50,6 +50,7 @@ jobs:
           mkdir -p pkg_win
           cp dist/otokuman-win-x64.exe pkg_win/otokuman.exe
           cp dist/updater-win-x64.exe pkg_win/updater.exe
+          cp dist/otokuman-tray-win-x64.exe pkg_win/otokuman-tray.exe
           cp otokuman-ctl.ps1 pkg_win/otokuman-ctl.ps1
           cp config.yaml.example pkg_win/config.yaml.example
           cp README.md pkg_win/README.md
@@ -128,6 +129,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\smoke_win\updater.exe version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path .\smoke_win\otokuman-tray.exe)) { throw "otokuman-tray.exe missing from Windows ZIP" }
+          $trayProc = Start-Process -FilePath (Resolve-Path .\smoke_win\otokuman-tray.exe) -ArgumentList "--selftest" -Wait -PassThru
+          if ($trayProc.ExitCode -ne 0) { throw "otokuman-tray.exe --selftest failed (exit code: $($trayProc.ExitCode))" }
 
   publish-release:
     needs: [build-and-draft, windows-artifact-smoke]

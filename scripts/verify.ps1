@@ -46,10 +46,16 @@ $env:CGO_ENABLED = "0"
 New-Item -ItemType Directory -Path ".\bin" -Force | Out-Null
 Invoke-Checked "build otokuman.exe" { go build -ldflags "-X otokuman/internal/version.Version=v0.5.0-verify -X otokuman/internal/version.Commit=local" -o ".\bin\otokuman.exe" ./cmd/otokuman }
 Invoke-Checked "build updater.exe" { go build -ldflags "-X otokuman/internal/version.Version=v0.5.0-verify -X otokuman/internal/version.Commit=local" -o ".\bin\updater.exe" ./cmd/updater }
+Invoke-Checked "build otokuman-tray.exe" { go build -ldflags "-H=windowsgui -X otokuman/internal/version.Version=v0.5.0-verify -X otokuman/internal/version.Commit=local" -o ".\bin\otokuman-tray.exe" ./cmd/otokuman-tray }
 
 Invoke-Checked "otokuman.exe version" { & .\bin\otokuman.exe version }
 Invoke-Checked "otokuman.exe selftest" { & .\bin\otokuman.exe selftest }
 Invoke-Checked "updater.exe version" { & .\bin\updater.exe version }
+Write-Host "==> otokuman-tray.exe --selftest"
+$traySelfTest = Start-Process -FilePath (Resolve-Path ".\bin\otokuman-tray.exe") -ArgumentList "--selftest" -Wait -PassThru
+if ($traySelfTest.ExitCode -ne 0) {
+    throw "otokuman-tray.exe --selftest が失敗しました (exit code: $($traySelfTest.ExitCode))"
+}
 
 Write-Host "==> 7. PowerShell 5.1 comprehensive test suite on otokuman-ctl.ps1"
 if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {

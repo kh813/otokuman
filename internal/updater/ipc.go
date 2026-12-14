@@ -323,3 +323,64 @@ func ExtractControlScriptFromZip(zipPath, destDir, goos string) (string, bool, e
 
 	return "", false, nil
 }
+
+// ExtractTrayBinaryFromZip safely extracts otokuman-tray.exe from a verified Windows release ZIP.
+// Returns ("", false, nil) on non-Windows or if the archive does not contain otokuman-tray.exe.
+func ExtractTrayBinaryFromZip(zipPath, destDir, goos string) (string, bool, error) {
+	if goos != "windows" {
+		return "", false, nil
+	}
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", false, fmt.Errorf("ZIP ファイルが破損しています: %w", err)
+	}
+	defer zr.Close()
+
+	const wantName = "otokuman-tray.exe"
+	const maxTraySize = 50 * 1024 * 1024 // 50MB
+	if err := os.MkdirAll(destDir, 0o700); err != nil {
+		return "", false, err
+	}
+
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		cleaned := filepath.Clean(f.Name)
+		if strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
+			return "", false, fmt.Errorf("ZIP に不正なパスが含まれています: %q", f.Name)
+		}
+		if !strings.EqualFold(filepath.Base(cleaned), wantName) {
+			continue
+		}
+
+		rc, err := f.Open()
+		if err != nil {
+			return "", false, fmt.Errorf("ZIP 内トレイバイナリの展開に失敗しました: %w", err)
+		}
+		outPath := filepath.Join(destDir, wantName)
+		outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			_ = rc.Close()
+			return "", false, err
+		}
+		n, copyErr := io.Copy(outFile, io.LimitReader(rc, maxTraySize+1))
+		_ = rc.Close()
+		closeErr := outFile.Close()
+		if copyErr != nil {
+			_ = os.Remove(outPath)
+			return "", false, fmt.Errorf("トレイバイナリ展開中にエラーが発生しました: %w", copyErr)
+		}
+		if closeErr != nil {
+			_ = os.Remove(outPath)
+			return "", false, closeErr
+		}
+		if n == 0 || n > maxTraySize {
+			_ = os.Remove(outPath)
+			return "", false, fmt.Errorf("展開されたトレイバイナリのサイズが不正です (%d バイト)", n)
+		}
+		return outPath, true, nil
+	}
+
+	return "", false, nil
+}

@@ -238,13 +238,17 @@ function Install-Otokuman {
                 } catch {}
             }
         }
+        $trayProcs = @(Get-Process -Name "otokuman-tray" -ErrorAction SilentlyContinue)
+        foreach ($tp in $trayProcs) {
+            Stop-Process -Id $tp.Id -Force -ErrorAction SilentlyContinue
+        }
 
         if (-not (Test-Path $InstallDir)) {
             New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
         }
 
         Write-Host "[4/5] Deploying files to $InstallDir..." -ForegroundColor Cyan
-        foreach ($fileName in @("otokuman.exe", "updater.exe", "otokuman-ctl.ps1", "config.yaml.example", "README.md")) {
+        foreach ($fileName in @("otokuman.exe", "updater.exe", "otokuman-tray.exe", "otokuman-ctl.ps1", "config.yaml.example", "README.md")) {
             $src = Join-Path $extractDir $fileName
             if (Test-Path $src) {
                 Copy-Item -Path $src -Destination (Join-Path $InstallDir $fileName) -Force

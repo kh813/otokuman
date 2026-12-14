@@ -94,6 +94,12 @@ otokuman-ctl --stop
 otokuman-ctl --status
 ```
 
+設定ファイル (`config.yaml`) の構文・整合性を検証し、問題なければサービスを再起動して反映：
+
+```powershell
+otokuman-ctl --reload-config
+```
+
 `otokuman-ctl.ps1` と導入済み `otokuman.exe` のバージョン確認（一般権限で実行可）：
 
 ```powershell
@@ -259,19 +265,18 @@ otokuman-ctl --start
 
 ---
 
-## 将来の計画（ロードマップ）
+## Windows タスクトレイ常駐アプリ (`otokuman-tray.exe`)
 
-### Windows タスクトレイ常駐アプリ（GUI 管理メニュー）
+Windows 版の配布 ZIP には、通知領域（タスクトレイ）に常駐する軽量管理アプリ **`otokuman-tray.exe`** が同梱されています。導入時に Windows ログオン時の自動起動（`HKLM\...\Run`）へ自動登録され、アンインストール時（`otokuman-ctl --uninstall`）に自動解除されます（登録・起動を行わない場合は `-NoTray` を指定します）。
 
-`C:\Program Files\otokuman`（実行ファイル）と `C:\ProgramData\otokuman`（設定・データ）を分離する構成では、コマンドラインで `otokuman-ctl.ps1` を毎回実行したり隠しフォルダ配下の `config.yaml` を直接開いたりする操作が煩雑になりやすい課題があります。
+トレイアイコンは稼働状態に応じて色分けされます（**緑**: 稼働中 / **橙**: 一部機能低下 / **赤**: 停止中）。アイコンをクリック／右クリックすると以下の操作メニューが開きます：
 
-将来的に、Windows の通知領域（タスクトレイ）に常駐する軽量管理アプリを追加し、トレイアイコンのクリック／右クリックから `otokuman-ctl.ps1` で行える操作をサブメニュー形式で実行できるようにする計画です：
-
-- **Web UI をブラウザで開く**（設定済みポートの URL を起動）
-- **設定変更（`config.yaml` を開く）**（`C:\ProgramData\otokuman\config.yaml` を既定のテキストエディタで直接開く）
-- **設定（config）を再読み込み**（変更後の設定を安全に再読込・反映）
-- **サービス操作**（状態確認・起動・停止・再起動。必要な操作のみ UAC 昇格）
-- **メンテナンス・運用操作**（アップデート確認／適用、OCR セットアップ、ログフォルダ／データフォルダを開く、`check`・手動バックアップ実行）
+- **Web UI をブラウザで開く**: ローカルの Web 画面を既定ブラウザで開きます（一般権限）
+- **設定ファイルを開く (`config.yaml`)**: `.yaml` に関連付けられたエディタ（未関連付けなら `notepad.exe`）を UAC 昇格で開きます
+- **設定を検証して再読み込み (UAC)**: `otokuman-ctl --reload-config` を実行し、`otokuman.exe check` で構文検証に通過した場合のみサービスを再起動して反映します（構文エラー時は稼働中サービスを壊しません）
+- **サービス操作**（サブメニュー）: 再起動 / 起動 / 停止（UAC 昇格）および稼働ステータス表示（一般権限）
+- **メンテナンス**（サブメニュー）: ヘルスチェック (`otokuman check`)、最新版アップグレード (UAC)、RapidOCR セットアップ (UAC)、データフォルダ (`C:\ProgramData\otokuman`)・ログフォルダを開く
+- **タスクトレイを終了**: トレイアイコンのみを閉じます（`otokuman` Windows サービス本体は稼働を継続します）
 
 ---
 

@@ -24,6 +24,7 @@ cross-build:
 	mkdir -p dist
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/otokuman-win-x64.exe ./cmd/otokuman
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/updater-win-x64.exe ./cmd/updater
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS) -H=windowsgui" -o dist/otokuman-tray-win-x64.exe ./cmd/otokuman-tray
 	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/otokuman-mac-arm64 ./cmd/otokuman
 	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/updater-mac-arm64 ./cmd/updater
 	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/otokuman-linux-x64 ./cmd/otokuman

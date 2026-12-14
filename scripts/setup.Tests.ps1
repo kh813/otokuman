@@ -459,6 +459,8 @@ timezone: Asia/Tokyo
 
     # Regression test: Test-IsOtokumanProcess MUST NOT match third-party updater.exe (e.g. Acronis)
     Assert-True (Test-IsOtokumanProcess -ProcessName "otokuman" -ProcessPath "C:\Program Files\otokuman\otokuman.exe" -TargetInstallDir "C:\Program Files\otokuman") "Test-IsOtokumanProcess: otokuman.exe は対象"
+    Assert-True (-not (Test-IsOtokumanProcess -ProcessName "otokuman-tray" -ProcessPath "C:\Program Files\otokuman\otokuman-tray.exe" -TargetInstallDir "C:\Program Files\otokuman")) "Test-IsOtokumanProcess: 通常停止時は otokuman-tray を維持（除外）"
+    Assert-True (Test-IsOtokumanProcess -ProcessName "otokuman-tray" -ProcessPath "C:\Program Files\otokuman\otokuman-tray.exe" -TargetInstallDir "C:\Program Files\otokuman" -IncludeTray) "Test-IsOtokumanProcess: -IncludeTray 指定時は otokuman-tray も終了対象"
     Assert-True (Test-IsOtokumanProcess -ProcessName "updater" -ProcessPath "C:\Program Files\otokuman\updater.exe" -TargetInstallDir "C:\Program Files\otokuman") "Test-IsOtokumanProcess: INSTALL_DIR 配下の updater.exe は対象"
     Assert-True (Test-IsOtokumanProcess -ProcessName "updater" -ProcessPath "C:\Shared\otokuman\updater.exe" -TargetInstallDir "C:\Program Files\otokuman" -ScriptRootDir "C:\Shared\otokuman") "Test-IsOtokumanProcess: otokuman フォルダの updater.exe は対象"
     Assert-True (-not (Test-IsOtokumanProcess -ProcessName "updater" -ProcessPath "C:\Program Files (x86)\Common Files\Acronis\Agent\bin\updater.exe" -TargetInstallDir "C:\Program Files\otokuman" -ScriptRootDir "C:\Shared\otokuman")) "Test-IsOtokumanProcess: Acronis の updater.exe は絶対に終了対象にしないこと"

@@ -111,6 +111,12 @@ func (l Layout) UpdaterBinary() string {
 	}
 	return filepath.Join(l.InstallDir, "updater")
 }
+func (l Layout) TrayBinary() string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(l.InstallDir, "otokuman-tray.exe")
+	}
+	return ""
+}
 
 // EnsureDataDirs creates all required subdirectories under DATA_DIR without modifying existing files.
 func (l Layout) EnsureDataDirs() error {

@@ -23,6 +23,10 @@ param(
     [switch]$ForceUpgrade,
     [Alias('-reset-config', 'reset-config')]
     [switch]$ResetConfig,
+    [Alias('-reload-config', 'reload-config')]
+    [switch]$ReloadConfig,
+    [Alias('-no-tray', 'no-tray')]
+    [switch]$NoTray,
     [Alias('-setup-ocr', 'setup-ocr')]
     [switch]$SetupOcr,
     [Alias('-setup-rapidocr', 'setup-rapidocr')]
@@ -58,7 +62,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.1.0"
+$ScriptVersion = "v0.1.1"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -88,6 +92,8 @@ function Show-SetupUsage {
     Write-Host "  -Start                  otokuman / otokuman-updater サービスを起動 (別名: start)"
     Write-Host "  -Stop                   otokuman / otokuman-updater サービスおよび手動プロセスを停止 (別名: stop)"
     Write-Host "  -Status                 サービス状態・稼働プロセス・稼働バージョン・URL を表示 (別名: status / 一般権限可)"
+    Write-Host "  -ReloadConfig           config.yaml を check で検証し、問題なければサービス再起動で反映 (別名: --reload-config)"
+    Write-Host "  -NoTray                 タスクトレイ常駐アプリ (otokuman-tray.exe) の自動起動登録・起動をスキップ"
     Write-Host "  -ResetConfig            config.yaml を最新の config.yaml.example で上書き"
     Write-Host "  -SetupRapidOcr          Python RapidOCR + 軽量 Ollama テキスト分析モデルを自動導入・設定 (別名: --setup-rapidocr)"
     Write-Host "  -SetupOcr               PC スペック診断とおすすめ Ollama OCR モデルの自動セットアップ (別名: setup-ocr)"
@@ -123,6 +129,8 @@ function Resolve-SetupArguments {
         Upgrade       = [bool]$Upgrade
         ForceUpgrade  = [bool]$ForceUpgrade
         ResetConfig   = [bool]$ResetConfig
+        ReloadConfig  = [bool]$ReloadConfig
+        NoTray        = [bool]$NoTray
         SetupOcr      = [bool]$SetupOcr
         SetupRapidOcr = [bool]$SetupRapidOcr
         SkipOllama    = [bool]$SkipOllama
@@ -159,6 +167,11 @@ function Resolve-SetupArguments {
                 "-force-upgrade"  { $result.ForceUpgrade = $true }
                 "--reset-config"  { $result.ResetConfig = $true }
                 "-reset-config"   { $result.ResetConfig = $true }
+                "reload-config"   { $result.ReloadConfig = $true }
+                "--reload-config" { $result.ReloadConfig = $true }
+                "-reload-config"  { $result.ReloadConfig = $true }
+                "--no-tray"       { $result.NoTray = $true }
+                "-no-tray"        { $result.NoTray = $true }
                 "restart"         { $result.Restart = $true }
                 "--restart"       { $result.Restart = $true }
                 "-restart"        { $result.Restart = $true }
@@ -217,9 +230,9 @@ function Resolve-SetupArguments {
         $result.Error = "-Upgrade と -ForceUpgrade は同時に指定できません。どちらか一方を指定してください。"
         return $result
     }
-    $svcActionCount = @($result.Restart, $result.Start, $result.Stop, $result.Status | Where-Object { $_ }).Count
+    $svcActionCount = @($result.Restart, $result.Start, $result.Stop, $result.Status, $result.ReloadConfig | Where-Object { $_ }).Count
     if ($svcActionCount -gt 1) {
-        $result.Error = "-Restart / -Start / -Stop / -Status はいずれか 1 つだけ指定してください。"
+        $result.Error = "-Restart / -Start / -Stop / -Status / -ReloadConfig はいずれか 1 つだけ指定してください。"
         return $result
     }
     if ($result.KeepData -and $result.PurgeData) {
@@ -238,8 +251,8 @@ function Resolve-SetupArguments {
         $result.Error = "-Upgrade / -ForceUpgrade と -Uninstall は同時に指定できません。"
         return $result
     }
-    if (($result.Restart -or $result.Start -or $result.Stop -or $result.Status) -and $result.Uninstall) {
-        $result.Error = "サービス操作オプション (-Restart/-Start/-Stop/-Status) と -Uninstall は同時に指定できません。"
+    if (($result.Restart -or $result.Start -or $result.Stop -or $result.Status -or $result.ReloadConfig) -and $result.Uninstall) {
+        $result.Error = "サービス操作オプション (-Restart/-Start/-Stop/-Status/-ReloadConfig) と -Uninstall は同時に指定できません。"
         return $result
     }
     if (($result.Stop -or $result.Status) -and $isAnyUpgrade) {
@@ -677,6 +690,52 @@ function Remove-CliShimAndPath {
     }
 }
 
+function Register-TrayAutoStart {
+    param([string]$TargetDir = $InstallDir)
+    if ($NoTray) { return }
+    $trayExe = Join-Path $TargetDir "otokuman-tray.exe"
+    if (-not (Test-Path $trayExe)) { return }
+    $runKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+    $val = "`"$trayExe`""
+    if ($PSCmdlet.ShouldProcess("$runKey\otokuman-tray", "タスクトレイ自動起動登録 ($val)")) {
+        if (-not (Test-Path $runKey)) {
+            New-Item -Path $runKey -Force | Out-Null
+        }
+        Set-ItemProperty -Path $runKey -Name "otokuman-tray" -Value $val
+        Write-SetupLog "INFO" "タスクトレイ常駐アプリ (otokuman-tray.exe) を Windows ログオン時自動起動に登録しました。"
+    }
+}
+
+function Unregister-TrayAutoStart {
+    $runKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+    if (Test-Path $runKey) {
+        $prop = Get-ItemProperty -Path $runKey -Name "otokuman-tray" -ErrorAction SilentlyContinue
+        if ($prop) {
+            if ($PSCmdlet.ShouldProcess("$runKey\otokuman-tray", "タスクトレイ自動起動解除")) {
+                Remove-ItemProperty -Path $runKey -Name "otokuman-tray" -ErrorAction SilentlyContinue
+                Write-SetupLog "INFO" "タスクトレイ常駐アプリの自動起動登録を解除しました。"
+            }
+        }
+    }
+}
+
+function Start-OtokumanTray {
+    param([string]$TargetDir = $InstallDir)
+    if ($NoTray -or $WhatIfPreference) { return }
+    if ($env:GITHUB_ACTIONS -or $env:CI) { return }
+    if (-not [Environment]::UserInteractive) { return }
+    $trayExe = Join-Path $TargetDir "otokuman-tray.exe"
+    if (-not (Test-Path $trayExe)) { return }
+    $running = @(Get-Process -Name "otokuman-tray" -ErrorAction SilentlyContinue)
+    if ($running.Count -gt 0) { return }
+    try {
+        Start-Process -FilePath $trayExe -WorkingDirectory $TargetDir | Out-Null
+        Write-SetupLog "INFO" "タスクトレイ常駐アプリを起動しました ($trayExe)。"
+    } catch {
+        Write-SetupLog "WARN" "タスクトレイ常駐アプリの起動に失敗しました: $($_.Exception.Message)"
+    }
+}
+
 function Warn-IfUserProfileInstallDir {
     param([string]$TargetDir = $InstallDir)
     if ([string]::IsNullOrWhiteSpace($TargetDir)) { return }
@@ -771,9 +830,16 @@ function Test-IsOtokumanProcess {
         [string]$ProcessName,
         [string]$ProcessPath = "",
         [string]$TargetInstallDir = $InstallDir,
-        [string]$ScriptRootDir = ""
+        [string]$ScriptRootDir = "",
+        [switch]$IncludeTray
     )
     if ([string]::IsNullOrWhiteSpace($ProcessName)) { return $false }
+
+    # Keep otokuman-tray running during normal -Stop / -Restart so tray UI stays alive;
+    # stop it only when -IncludeTray is explicitly requested (upgrade / uninstall / deploy).
+    if ($ProcessName -ieq 'otokuman-tray') {
+        return [bool]$IncludeTray
+    }
 
     # otokuman* is unique to this application
     if ($ProcessName -match '^otokuman([-_].*)?$') {
@@ -810,7 +876,10 @@ function Test-IsOtokumanProcess {
 }
 
 function Get-OtokumanProcesses {
-    param([string]$FilterName = "")
+    param(
+        [string]$FilterName = "",
+        [switch]$IncludeTray
+    )
     $rootDir = if ($PSScriptRoot) { $PSScriptRoot } else { "" }
     $matched = @()
     $all = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
@@ -822,7 +891,7 @@ function Get-OtokumanProcesses {
         }
         $pPath = ""
         try { if ($p.Path) { $pPath = $p.Path } } catch {}
-        if (Test-IsOtokumanProcess -ProcessName $p.ProcessName -ProcessPath $pPath -TargetInstallDir $InstallDir -ScriptRootDir $rootDir) {
+        if (Test-IsOtokumanProcess -ProcessName $p.ProcessName -ProcessPath $pPath -TargetInstallDir $InstallDir -ScriptRootDir $rootDir -IncludeTray:$IncludeTray) {
             $matched += $p
         }
     }
@@ -830,7 +899,10 @@ function Get-OtokumanProcesses {
 }
 
 function Stop-OtokumanRuntime {
-    param([string]$CfgPath = (Join-Path $DataDir "config.yaml"))
+    param(
+        [string]$CfgPath = (Join-Path $DataDir "config.yaml"),
+        [switch]$IncludeTray
+    )
 
     foreach ($svcName in @($WebappServiceName, $UpdaterServiceName)) {
         $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
@@ -847,7 +919,7 @@ function Stop-OtokumanRuntime {
     }
 
     # Stop only otokuman-owned otokuman*/updater* processes (never touch unrelated third-party updater.exe)
-    $allProcs = @(Get-OtokumanProcesses)
+    $allProcs = @(Get-OtokumanProcesses -IncludeTray:$IncludeTray)
     foreach ($p in $allProcs) {
         $pPath = "(不明)"
         try { if ($p.Path) { $pPath = $p.Path } } catch {}
@@ -873,7 +945,7 @@ function Stop-OtokumanRuntime {
 
     if (-not $WhatIfPreference) {
         for ($i = 0; $i -lt 15; $i++) {
-            $left = @(Get-OtokumanProcesses)
+            $left = @(Get-OtokumanProcesses -IncludeTray:$IncludeTray)
             if ($left.Count -eq 0) { break }
             Start-Sleep -Milliseconds 300
         }
@@ -1895,6 +1967,8 @@ $PurgeData     = $resolved.PurgeData
 $Upgrade       = $resolved.Upgrade
 $ForceUpgrade  = $resolved.ForceUpgrade
 $ResetConfig   = $resolved.ResetConfig
+$ReloadConfig  = $resolved.ReloadConfig
+$NoTray        = $resolved.NoTray
 $SetupOcr      = $resolved.SetupOcr
 $SetupRapidOcr = $resolved.SetupRapidOcr
 $SkipOllama    = $resolved.SkipOllama
@@ -1939,6 +2013,43 @@ if (-not (Test-IsAdmin)) {
 $osVer = [System.Environment]::OSVersion.Version
 if ($osVer.Major -lt 10) {
     throw "Windows 10 / 11 以上が必要です (検出: $osVer)。"
+}
+
+# ==============================================================================
+# SAFE CONFIG RELOAD MODE (-ReloadConfig: validate config.yaml via check, then restart)
+# ==============================================================================
+if ($ReloadConfig) {
+    $cfgPath = Join-Path $DataDir "config.yaml"
+    if (-not $WhatIfPreference) {
+        [void](Repair-ConfigOcrIndentation -CfgPath $cfgPath)
+    }
+    $installedWeb = Join-Path $InstallDir "otokuman.exe"
+    if (-not (Test-Path $installedWeb)) {
+        Write-SetupLog "ERROR" "otokuman.exe が見つかりません ($installedWeb)。"
+        exit 1
+    }
+    if (-not $WhatIfPreference) {
+        Write-SetupLog "INFO" "config.yaml の構文・妥当性を検証します (otokuman.exe check)..."
+        $env:OTOKUMAN_INSTALL_DIR = $InstallDir
+        $env:OTOKUMAN_DATA_DIR = $DataDir
+        $prevReloadEAP = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & $installedWeb check
+        $chkExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevReloadEAP
+        if ($chkExit -ne 0) {
+            Write-SetupLog "ERROR" "config.yaml の検証でエラーが検出されたため、サービスの再起動を中止しました（稼働中サービスは変更されていません）。"
+            exit 1
+        }
+    }
+    Write-SetupLog "INFO" "設定検証 OK。otokuman サービスを再起動して設定を反映します..."
+    Restart-OtokumanServices -CfgPath $cfgPath
+    if (-not $WhatIfPreference) {
+        [void](Show-VersionSummary -CfgPath $cfgPath)
+    }
+    Show-AccessURLs $cfgPath
+    Write-SetupLog "INFO" "設定の再読み込み・反映が完了しました。"
+    exit 0
 }
 
 # ==============================================================================
@@ -2095,12 +2206,17 @@ if ($Upgrade -or $ForceUpgrade) {
 
         Ensure-DataDirectoriesAndACLs
 
-        # Stop running services AND any stray manual otokuman/updater processes holding the port
+        # Stop running services, tray helper, AND any stray manual otokuman/updater processes
         # (safe even when services are already stopped, broken, or not yet registered)
-        Stop-OtokumanRuntime -CfgPath $cfgPath
+        Stop-OtokumanRuntime -CfgPath $cfgPath -IncludeTray
 
         Copy-Item -Path $newWeb -Destination (Join-Path $InstallDir "otokuman.exe") -Force
         Copy-Item -Path $newUpd -Destination (Join-Path $InstallDir "updater.exe") -Force
+        $newTray = Join-Path $extractDir "otokuman-tray.exe"
+        if (Test-Path $newTray) {
+            Copy-Item -Path $newTray -Destination (Join-Path $InstallDir "otokuman-tray.exe") -Force
+            Write-SetupLog "INFO" "otokuman-tray.exe も $tag 版へ更新しました。"
+        }
 
         # Verify installed binary actually matches the target tag
         $afterBinVer = Get-InstalledOtokumanVersion
@@ -2155,6 +2271,8 @@ if ($Upgrade -or $ForceUpgrade) {
         # Restart services (on --force-upgrade, force-reregister services so broken/missing services recover cleanly)
         Write-SetupLog "INFO" "アップデート反映のためサービスを起動・再起動します..."
         Restart-OtokumanServices -CfgPath $cfgPath -ExpectedVersion $tag -ForceReRegister:$isForce
+        Register-TrayAutoStart -TargetDir $InstallDir
+        Start-OtokumanTray -TargetDir $InstallDir
 
         $summary = Show-VersionSummary -BeforeVersion $beforeVer -CfgPath $cfgPath -ExpectedVersion $tag
         Show-AccessURLs $cfgPath
@@ -2238,8 +2356,10 @@ if ($Uninstall) {
     $failed = @()
 
     try {
-        # First stop services AND any stray manual otokuman/updater processes cleanly
-        Stop-OtokumanRuntime -CfgPath (Join-Path $DataDir "config.yaml")
+        # First stop services, tray helper, AND any stray manual otokuman/updater processes cleanly
+        Stop-OtokumanRuntime -CfgPath (Join-Path $DataDir "config.yaml") -IncludeTray
+        Unregister-TrayAutoStart
+        $completed += "タスクトレイ自動起動解除"
 
         # Uninstall updater service
         $updSvc = Get-Service -Name $UpdaterServiceName -ErrorAction SilentlyContinue
@@ -2414,11 +2534,11 @@ if (-not $SkipOllama -and $PSCmdlet.ShouldProcess($OllamaTaskName, "Ollama 常�
 $cfgPath = Join-Path $DataDir "config.yaml"
 $beforeVer = Get-InstalledOtokumanVersion
 if ($BinarySourceDir -and (Test-Path $BinarySourceDir)) {
-    Stop-OtokumanRuntime -CfgPath $cfgPath
+    Stop-OtokumanRuntime -CfgPath $cfgPath -IncludeTray
 
     $sameInstallDir = (Test-PathsEqual -PathA $BinarySourceDir -PathB $InstallDir)
     if (-not $sameInstallDir) {
-        foreach ($bin in @("otokuman.exe", "updater.exe")) {
+        foreach ($bin in @("otokuman.exe", "updater.exe", "otokuman-tray.exe")) {
             $src = Join-Path $BinarySourceDir $bin
             $dst = Join-Path $InstallDir $bin
             if (Test-Path $src) {
@@ -2501,6 +2621,8 @@ if ((Test-Path $webappExe) -and -not $WhatIfPreference) {
 
     Write-SetupLog "INFO" "セットアップ反映のためサービスを再起動します..."
     Restart-OtokumanServices -CfgPath $cfgPath -ExpectedVersion $(if ($installedVer -match '^v\d+\.') { $installedVer } else { "" })
+    Register-TrayAutoStart -TargetDir $InstallDir
+    Start-OtokumanTray -TargetDir $InstallDir
 
     [void](Show-VersionSummary -BeforeVersion $beforeVer -CfgPath $cfgPath -ExpectedVersion $(if ($installedVer -match '^v\d+\.') { $installedVer } else { "" }))
     Show-AccessURLs $cfgPath
