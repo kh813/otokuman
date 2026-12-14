@@ -56,12 +56,15 @@ func Resolve() (Layout, error) {
 
 func defaultInstallDir() (string, error) {
 	// Unified across Windows, macOS, and Linux: default INSTALL_DIR is the directory
-	// containing the running executable (single deploy directory, no Program Files copy).
+	// containing the running executable (single deploy directory, no copying elsewhere).
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		return filepath.Dir(exe), nil
 	}
 	if runtime.GOOS == "windows" {
-		return `C:\otokuman`, nil
+		if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
+			return filepath.Join(pf, AppName), nil
+		}
+		return `C:\Program Files\` + AppName, nil
 	}
 	return "/opt/" + AppName, nil
 }

@@ -130,18 +130,14 @@ function Install-Otokuman {
         throw "Windows 10 / 11 or later is required (detected: $osVer)."
     }
 
-    $legacyProgramFilesDir = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "otokuman" } else { "C:\Program Files\otokuman" }
+    $defaultInstallDir = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "otokuman" } else { "C:\Program Files\otokuman" }
     $existingSvcDir = Get-ExistingOtokumanServiceDir
-    $isLegacyMigration = $false
 
     if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-        $suggestedDir = "C:\otokuman"
-        if ($existingSvcDir -and (-not (Test-InstallPathsEqual -A $existingSvcDir -B $legacyProgramFilesDir))) {
+        $suggestedDir = $defaultInstallDir
+        if ($existingSvcDir) {
             $suggestedDir = $existingSvcDir
             Write-Host "Detected existing deploy directory: $existingSvcDir" -ForegroundColor Cyan
-        } elseif ($existingSvcDir -and (Test-InstallPathsEqual -A $existingSvcDir -B $legacyProgramFilesDir)) {
-            Write-Host "Detected legacy installation at $legacyProgramFilesDir." -ForegroundColor Yellow
-            Write-Host "Migrating to single deploy directory (default: C:\otokuman). Data in $DataDir is preserved." -ForegroundColor Yellow
         }
 
         if (-not $NonInteractive) {
@@ -159,13 +155,9 @@ function Install-Otokuman {
     $InstallDir = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 
     if ($existingSvcDir -and (-not (Test-InstallPathsEqual -A $existingSvcDir -B $InstallDir))) {
-        if (Test-InstallPathsEqual -A $existingSvcDir -B $legacyProgramFilesDir) {
-            $isLegacyMigration = $true
-        } else {
-            Write-Host "[ERROR] otokuman service is already registered in another folder: $existingSvcDir" -ForegroundColor Red
-            Write-Host "To avoid duplicate copies, use '$existingSvcDir' or run --uninstall in the old folder first." -ForegroundColor Yellow
-            return
-        }
+        Write-Host "[ERROR] otokuman service is already registered in another folder: $existingSvcDir" -ForegroundColor Red
+        Write-Host "To avoid duplicate copies, use '$existingSvcDir' or run --uninstall in the old folder first." -ForegroundColor Yellow
+        return
     }
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -238,21 +230,13 @@ function Install-Otokuman {
 
         foreach ($svcName in @("otokuman-updater", "otokuman")) {
             $svcObj = Get-Service -Name $svcName -ErrorAction SilentlyContinue
-            if ($svcObj) {
-                if ($svcObj.Status -ne 'Stopped') {
-                    Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
-                    try {
-                        $svcObj.Refresh()
-                        $svcObj.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(15))
-                    } catch {}
-                }
-                if ($isLegacyMigration) {
-                    sc.exe delete $svcName | Out-Null
-                }
+            if ($svcObj -and ($svcObj.Status -ne 'Stopped')) {
+                Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
+                try {
+                    $svcObj.Refresh()
+                    $svcObj.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(15))
+                } catch {}
             }
-        }
-        if ($isLegacyMigration) {
-            Start-Sleep -Seconds 1
         }
 
         if (-not (Test-Path $InstallDir)) {
@@ -290,20 +274,6 @@ function Install-Otokuman {
             & $deployedCtl @rapidParams
             if ($LASTEXITCODE -ne 0) {
                 throw "RapidOCR setup failed (exit code: $LASTEXITCODE)."
-            }
-        }
-
-        if ($isLegacyMigration -and (Test-Path $legacyProgramFilesDir)) {
-            Write-Host ""
-            Write-Host "[MIGRATION] Legacy folder ($legacyProgramFilesDir) is no longer needed." -ForegroundColor Yellow
-            if (-not $NonInteractive) {
-                $rmAns = Read-Host "Delete legacy folder ($legacyProgramFilesDir) now? [Y/n]"
-                if ([string]::IsNullOrWhiteSpace($rmAns) -or $rmAns -match '^[Yy]') {
-                    Remove-Item -Path $legacyProgramFilesDir -Recurse -Force -ErrorAction SilentlyContinue
-                    Write-Host "Deleted legacy folder ($legacyProgramFilesDir)." -ForegroundColor Green
-                }
-            } else {
-                Write-Host "  Remove legacy folder manually: Remove-Item -Recurse -Force `"$legacyProgramFilesDir`"" -ForegroundColor Yellow
             }
         }
 

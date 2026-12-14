@@ -14,9 +14,9 @@
 
 ## Windows 導入・運用コマンド集（そのままコピペ可）
 
-### 1. 初回導入（ワンライナー・`Downloads` にゴミを残さず `C:\otokuman` へ直接デプロイ）
+### 1. 初回導入（ワンライナー・`Downloads` にゴミを残さず `C:\Program Files\otokuman` へ直接デプロイ）
 
-**管理者権限の PowerShell** で実行します（一時フォルダで SHA-256 検証・`selftest` 通過後に `C:\otokuman` の 1 箇所だけへ展開し、システム `PATH` に `otokuman-ctl` を登録して一時ファイルを自動削除します。DB・設定・画像は `C:\ProgramData\otokuman` に分離保持されます）：
+**管理者権限の PowerShell** で実行します（一時フォルダで SHA-256 検証・`selftest` 通過後に `C:\Program Files\otokuman` の 1 箇所だけへ展開し、システム `PATH` に `otokuman-ctl` を登録して一時ファイルを自動削除します。DB・設定・画像は `C:\ProgramData\otokuman` に分離保持されます）：
 
 ```powershell
 irm https://raw.githubusercontent.com/kh813/otokuman/main/install.ps1 | iex
@@ -27,8 +27,6 @@ irm https://raw.githubusercontent.com/kh813/otokuman/main/install.ps1 | iex
 ```powershell
 $env:OTOKUMAN_DEPLOY_DIR = "C:\Shared\otokuman"; irm https://raw.githubusercontent.com/kh813/otokuman/main/install.ps1 | iex
 ```
-
-> **v0.0.25 以前 (`C:\Program Files\otokuman`) からの移行**: 上記のワンライナーを実行すると旧配置先を自動検出し、`C:\ProgramData\otokuman` のデータをそのまま保持したまま `C:\otokuman`（または指定先）へ移行・旧フォルダ削除案内まで行います。RapidOCR をお使いの場合は移行後に `otokuman-ctl --setup-rapidocr` を再実行して `venv` を再作成してください。
 
 導入完了後は、**新しい PowerShell ウィンドウであればどのフォルダからでも** `otokuman-ctl` コマンドをそのまま実行できます（`--status` / `--version` / `--help` は一般権限でも実行可。デプロイ先フォルダ内で `.\otokuman-ctl.ps1` を直接実行することもできます）。
 
@@ -67,7 +65,7 @@ otokuman-ctl --force-upgrade -ResetConfig
 バージョンを指定して強制アップグレード：
 
 ```powershell
-otokuman-ctl --force-upgrade -TargetVersion v0.0.26
+otokuman-ctl --force-upgrade -TargetVersion v0.0.27
 ```
 
 ### 3. サービス管理（再起動・起動・停止・状態確認）
@@ -139,13 +137,13 @@ otokuman-ctl --setup-ocr
 設定・DB 整合性・OCR 疎通・権限の診断：
 
 ```powershell
-C:\otokuman\otokuman.exe check
+& "C:\Program Files\otokuman\otokuman.exe" check
 ```
 
 DB と画像セットの手動バックアップ実行：
 
 ```powershell
-C:\otokuman\otokuman.exe backup
+& "C:\Program Files\otokuman\otokuman.exe" backup
 ```
 
 ### 6. アンインストール
@@ -224,7 +222,7 @@ otokuman-ctl --stop
 5. 残高整合性を検査します：
 
 ```powershell
-C:\otokuman\otokuman.exe check
+& "C:\Program Files\otokuman\otokuman.exe" check
 ```
 
 6. サービスを起動します：
@@ -249,15 +247,31 @@ otokuman-ctl --force-upgrade
 otokuman-ctl --stop
 ```
 
-2. `C:\ProgramData\otokuman\update\rollback\otokuman.exe.old`（または GitHub Releases から再取得・署名検証済みの旧版 `otokuman.exe`）を `C:\otokuman\otokuman.exe` に配置します。
+2. `C:\ProgramData\otokuman\update\rollback\otokuman.exe.old`（または GitHub Releases から再取得・署名検証済みの旧版 `otokuman.exe`）を `C:\Program Files\otokuman\otokuman.exe` に配置します。
 3. 必要に応じて上記の「バックアップからの復元手順」で更新前の DB・画像を復元します。
 4. `C:\ProgramData\otokuman\update_state.json` の `"maintenance": false` を確認（またはファイルを削除）します。
 5. 正常性を確認し、サービスを起動します：
 
 ```powershell
-C:\otokuman\otokuman.exe check
+& "C:\Program Files\otokuman\otokuman.exe" check
 otokuman-ctl --start
 ```
+
+---
+
+## 将来の計画（ロードマップ）
+
+### Windows タスクトレイ常駐アプリ（GUI 管理メニュー）
+
+`C:\Program Files\otokuman`（実行ファイル）と `C:\ProgramData\otokuman`（設定・データ）を分離する構成では、コマンドラインで `otokuman-ctl.ps1` を毎回実行したり隠しフォルダ配下の `config.yaml` を直接開いたりする操作が煩雑になりやすい課題があります。
+
+将来的に、Windows の通知領域（タスクトレイ）に常駐する軽量管理アプリを追加し、トレイアイコンのクリック／右クリックから `otokuman-ctl.ps1` で行える操作をサブメニュー形式で実行できるようにする計画です：
+
+- **Web UI をブラウザで開く**（設定済みポートの URL を起動）
+- **設定変更（`config.yaml` を開く）**（`C:\ProgramData\otokuman\config.yaml` を既定のテキストエディタで直接開く）
+- **設定（config）を再読み込み**（変更後の設定を安全に再読込・反映）
+- **サービス操作**（状態確認・起動・停止・再起動。必要な操作のみ UAC 昇格）
+- **メンテナンス・運用操作**（アップデート確認／適用、OCR セットアップ、ログフォルダ／データフォルダを開く、`check`・手動バックアップ実行）
 
 ---
 

@@ -52,7 +52,6 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 		"Ensure-CliShimAndPath",
 		"Remove-CliShimAndPath",
 		"Assert-NoConflictingServiceInstallDir",
-		"Warn-IfLegacyProgramFilesExists",
 		"Get-PortListeners",
 		"Sync-UpdateStateAfterUpgrade",
 		"Ensure-DataDirectoriesAndACLs",
@@ -129,6 +128,10 @@ func TestSetupPS1SafetyInvariants(t *testing.T) {
 	}
 	if strings.Contains(string(instBytes), ")?.") {
 		t.Errorf("../install.ps1 contains PowerShell 7-only null-conditional syntax")
+	}
+	instStr := string(instBytes)
+	if !strings.Contains(instStr, `C:\Program Files\otokuman`) {
+		t.Errorf("../install.ps1 missing expected default install path C:\\Program Files\\otokuman")
 	}
 }
 

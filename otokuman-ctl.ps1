@@ -58,7 +58,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.0.26"
+$ScriptVersion = "v0.0.27"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -71,8 +71,10 @@ $LegacyBlockFirewallRule = "otokuman-block-external-8080"
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     if ($PSScriptRoot) {
         $InstallDir = $PSScriptRoot
+    } elseif ($env:ProgramFiles) {
+        $InstallDir = Join-Path $env:ProgramFiles $AppName
     } else {
-        $InstallDir = "C:\otokuman"
+        $InstallDir = "C:\Program Files\$AppName"
     }
 }
 
@@ -675,18 +677,6 @@ function Remove-CliShimAndPath {
     }
 }
 
-function Warn-IfLegacyProgramFilesExists {
-    if (-not $env:ProgramFiles) { return }
-    $legacyDir = Join-Path $env:ProgramFiles $AppName
-    if (Test-PathsEqual -PathA $legacyDir -PathB $InstallDir) { return }
-    $legacyExe = Join-Path $legacyDir "otokuman.exe"
-    if (Test-Path $legacyExe) {
-        Write-Host ""
-        Write-Host "【注意】旧インストール先 ($legacyDir) に otokuman.exe が残存しています。" -ForegroundColor Yellow
-        Write-Host "  混乱や古い版の誤実行を防ぐため、移行完了後に不要な $legacyDir フォルダを削除することを推奨します。" -ForegroundColor Yellow
-    }
-}
-
 function Warn-IfUserProfileInstallDir {
     param([string]$TargetDir = $InstallDir)
     if ([string]::IsNullOrWhiteSpace($TargetDir)) { return }
@@ -699,7 +689,7 @@ function Warn-IfUserProfileInstallDir {
         try {
             $np = [System.IO.Path]::GetFullPath($p).TrimEnd('\', '/')
             if ($norm.Equals($np, [System.StringComparison]::OrdinalIgnoreCase) -or $norm.StartsWith($np + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-                Write-SetupLog "WARN" "配置先 ($TargetDir) がユーザープロファイルまたは一時フォルダ配下です。Windows サービス ($ServiceAccount) からアクセスできない場合があるため、C:\otokuman 等の共有可能なパスへの配置を推奨します。"
+                Write-SetupLog "WARN" "配置先 ($TargetDir) がユーザープロファイルまたは一時フォルダ配下です。Windows サービス ($ServiceAccount) からアクセスできない場合があるため、C:\Program Files\otokuman 等の共有可能なパスへの配置を推奨します。"
                 break
             }
         } catch {}
@@ -1193,7 +1183,6 @@ function Show-OtokumanStatus {
         Write-Host "  /readyz 応答         : 応答なし"
     }
     Write-Host "--------------------------------------------------------------------------------------"
-    Warn-IfLegacyProgramFilesExists
     Show-AccessURLs $CfgPath
 }
 
@@ -1933,7 +1922,6 @@ if ($Version) {
     if ($svcDirVer -and (-not (Test-PathsEqual -PathA $svcDirVer -PathB $InstallDir))) {
         Write-Host "【警告】稼働中サービスの配置先は $svcDirVer です（現在のフォルダ $InstallDir とは異なります）。" -ForegroundColor Yellow
     }
-    Warn-IfLegacyProgramFilesExists
     exit 0
 }
 
@@ -2515,7 +2503,6 @@ if ((Test-Path $webappExe) -and -not $WhatIfPreference) {
     Restart-OtokumanServices -CfgPath $cfgPath -ExpectedVersion $(if ($installedVer -match '^v\d+\.') { $installedVer } else { "" })
 
     [void](Show-VersionSummary -BeforeVersion $beforeVer -CfgPath $cfgPath -ExpectedVersion $(if ($installedVer -match '^v\d+\.') { $installedVer } else { "" }))
-    Warn-IfLegacyProgramFilesExists
     Show-AccessURLs $cfgPath
 }
 

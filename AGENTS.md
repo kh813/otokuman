@@ -21,7 +21,7 @@ OS やシェルごとのパーサー挙動の違いにより、**ファイル種
 - **YAML 編集時のインデント保持**: Go (`yaml.v3`) が 4 スペース出力する場合があるため、設定ファイル編集スクリプトは対象セクションの既存インデント幅を自動検出して合わせる。
 
 ## 2. デプロイ・安全設計の不変ルール
-- **単一デプロイ先 (`INSTALL_DIR`)**: 3 OS 共通で実行ファイル自身の配置フォルダを既定とする（Windows 既定 `C:\otokuman`、macOS / Linux 既定 `/opt/otokuman`）。別フォルダ（`C:\Program Files\otokuman` 等）へ複製しない。
+- **単一デプロイ先 (`INSTALL_DIR`)**: 3 OS 共通で実行ファイル自身の配置フォルダを既定とする（Windows ワンライナー既定 `C:\Program Files\otokuman`、macOS / Linux 既定 `/opt/otokuman`）。別フォルダへ複製しない。
 - **データ分離 (`DATA_DIR`)**: DB・画像・`config.yaml`・バックアップは `INSTALL_DIR` と分離して保持する（Windows `C:\ProgramData\otokuman`、macOS `~/Library/Application Support/otokuman`、Linux `~/.local/share/otokuman`）。
 - **Windows ACL**: `INSTALL_DIR` に `icacls` を適用する際は一般ユーザー読取実行 (`Users:(OI)(CI)RX`) を維持し、`/inheritance:r` で共有・一般アクセスを破壊しない。
 - **共有依存の非破壊**: アンインストール時に Ollama・取得済みモデル・cloudflared・Cloudflare Tunnel 自体は絶対に削除しない。

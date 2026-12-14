@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.0.27 (2026-12-14)
+
+- **Windows 既定のワンライナー導入先を `C:\Program Files\otokuman` へ変更（データ分離先 `C:\ProgramData\otokuman` は継続）**:
+  - `install.ps1`、`otokuman-ctl.ps1`、`internal/paths/paths.go` の Windows 既定 `INSTALL_DIR` を `C:\Program Files\otokuman` に変更（実行ファイル自身の配置フォルダを既定とする単一デプロイ先原則・別フォルダ非複製は維持）
+  - 不要な旧パス自動移行・自動削除・残存警告コードを削除し、インストーラと管理スクリプトを簡素化
+- **Windows PowerShell 5.1 完全互換・安定性強化**:
+  - `install.ps1` を純 7-bit ASCII・BOM なし・関数ラップ・ハッシュテーブルスプラッティング形式に刷新し、PowerShell 5.1 の `irm ... | iex` および `-File` の全経路で動作するよう修正
+  - ダウンロード／`pip`／外部プロセス待機にタイムアウト・進捗表示・スピナーを追加し、RapidOCR 構成時の不要な Ollama VLM 自動取得をスキップしてセットアップのハングを解消
+  - リポジトリ全体の文字コード・BOM・改行コード・PS 5.1 互換性を自動検査するルール (`AGENTS.md`, `.gitattributes`, `scripts/setup_ps1_test.go`) を導入
+- **将来計画のドキュメント化**:
+  - Windows タスクトレイ常駐アプリ（`otokuman-ctl.ps1` 相当の操作・エディタでの `config.yaml` 編集・サービス再起動・config 再読み込み等のサブメニュー）の計画を `README.md`・`otokuman_v0.5.md`・`otokuman_todo.md` に追記
+
 ## v0.0.26 (2026-12-14)
 
 - **3 OS 統一のワンライナー導入と単一デプロイ先アーキテクチャへ刷新**:

@@ -209,3 +209,22 @@
 - [x] `setup.ps1` 静的検証テスト（アンインストール時のデータ保持・共有依存非削除・`-PurgeData` ガード確認）
 - [x] 3ターゲット (`windows/amd64`, `darwin/arm64`, `linux/amd64`) `CGO_ENABLED=0` クロスビルド＋`version`/`selftest` 実行確認
 - [x] `make verify` 全段階パス（`gofmt`, `go vet`, `staticcheck`, 全ユニット/結合/E2E テスト, `-race`）
+
+---
+
+## Phase 9（将来計画）: Windows タスクトレイ常駐アプリ（GUI 管理メニュー）
+
+背景:
+- Windows の標準配置として実行ファイルを `C:\Program Files\otokuman`、データ・設定を `C:\ProgramData\otokuman` に分離するため、コマンドラインからの `otokuman-ctl.ps1` 操作や `C:\ProgramData\otokuman\config.yaml` の編集が手間になりやすい。
+- タスクトレイ常駐アイコンから、日常の運用・設定操作をワンクリックで行えるようにする。
+
+### 計画項目
+- [ ] タスクトレイ常駐ランチャー（通知領域アイコン・ステータス表示・自動起動登録）の設計と実装
+- [ ] トレイメニュー（`otokuman-ctl.ps1` 相当の操作をサブメニュー化）
+  - [ ] Web UI をブラウザで開く
+  - [ ] 設定変更（`C:\ProgramData\otokuman\config.yaml` を既定のテキストエディタで開く）
+  - [ ] config 再読み込み（ホットリロード API / シグナルまたは安全な設定再反映）
+  - [ ] サービス制御（再起動 / 起動 / 停止 / 稼働ステータス表示）
+  - [ ] 運用メニュー（アップデート確認・適用、OCR セットアップ、`check`・手動バックアップ、ログ／データフォルダを開く）
+- [ ] 権限分離設計（トレイ常駐プロセスは一般ユーザー権限で動作させ、サービス制御や `C:\Program Files\otokuman` / `C:\ProgramData\otokuman` の管理者操作が必要なときのみ UAC 昇格する）
+- [ ] インストーラ (`install.ps1` / `otokuman-ctl.ps1`) へのトレイ常駐アプリの同梱・アンインストール対応
