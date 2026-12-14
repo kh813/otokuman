@@ -27,6 +27,8 @@ type DestinationStatus struct {
 	Env          string `json:"env"`
 	Enabled      bool   `json:"enabled"`
 	Configured   bool   `json:"configured"`
+	Source       string `json:"source"` // "env", "db", or ""
+	HasDBURL     bool   `json:"has_db_url"`
 	MaskedURL    string `json:"masked_url"`
 	SentCount    int    `json:"sent_count"`
 	PendingCount int    `json:"pending_count"`
@@ -73,7 +75,7 @@ func (s *Service) SendPlainToAllEnabled(ctx context.Context, text string) map[st
 		if !dest.Enabled {
 			continue
 		}
-		if s.sender.LookupURL(dest.Env) == "" {
+		if rawURL, _ := s.resolveDestinationURL(ctx, dest); rawURL == "" {
 			continue
 		}
 		d := dest
@@ -82,7 +84,7 @@ func (s *Service) SendPlainToAllEnabled(ctx context.Context, text string) map[st
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			err := s.sender.Send(ctx, d, text)
+			err := s.sendToDestination(ctx, d, text)
 			mu.Lock()
 			results[d.ID] = err
 			mu.Unlock()
@@ -315,7 +317,7 @@ func (s *Service) runNewNotificationsLocked(ctx context.Context) error {
 
 func (s *Service) deliverBatch(ctx context.Context, dest config.NotifyDestination, items []ExpiryItem, attempt int) {
 	text := FormatExpiryMessage(items, s.cfg.Server.PublicURL)
-	sendErr := s.sender.Send(ctx, dest, text)
+	sendErr := s.sendToDestination(ctx, dest, text)
 
 	now := s.clk.Now()
 	nowStr := now.Format(time.RFC3339)
@@ -527,7 +529,7 @@ func (s *Service) ManualRetry(ctx context.Context, destID string) (int, error) {
 
 	// Send immediately; record final state
 	text := FormatExpiryMessage(items, s.cfg.Server.PublicURL)
-	sendErr := s.sender.Send(ctx, dest, text)
+	sendErr := s.sendToDestination(ctx, dest, text)
 	nowStr := s.clk.NowRFC3339()
 
 	status := "sent"
@@ -563,34 +565,142 @@ func (s *Service) SendTest(ctx context.Context, destID string) error {
 	if !ok {
 		return fmt.Errorf("送信先 %q が見つかりません", destID)
 	}
-	return s.sender.Send(ctx, dest, FormatTestMessage(dest.ID))
+	return s.sendToDestination(ctx, dest, FormatTestMessage(dest.ID))
+}
+
+func (s *Service) lookupDBURL(ctx context.Context, destID string) string {
+	if s.db == nil || s.db.SQL() == nil {
+		return ""
+	}
+	var raw string
+	err := s.db.SQL().QueryRowContext(ctx, `SELECT webhook_url FROM notify_destination_secrets WHERE destination_id = ?`, destID).Scan(&raw)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(raw)
+}
+
+// resolveDestinationURL returns the active Webhook URL and its source ("env", "db", or "").
+// Environment variables always take precedence over DB-stored URLs.
+func (s *Service) resolveDestinationURL(ctx context.Context, dest config.NotifyDestination) (string, string) {
+	if envURL := strings.TrimSpace(s.sender.LookupURL(dest.Env)); envURL != "" {
+		return envURL, "env"
+	}
+	if dbURL := s.lookupDBURL(ctx, dest.ID); dbURL != "" {
+		return dbURL, "db"
+	}
+	return "", ""
+}
+
+func (s *Service) sendToDestination(ctx context.Context, dest config.NotifyDestination, text string) error {
+	rawURL, src := s.resolveDestinationURL(ctx, dest)
+	if src == "db" {
+		if us, ok := s.sender.(URLSender); ok {
+			return us.SendToURL(ctx, dest.Type, rawURL, text)
+		}
+	}
+	if src == "" {
+		return fmt.Errorf("送信先 %q の Webhook URL が設定されていません（設定画面または環境変数 %s で設定してください）", dest.ID, dest.Env)
+	}
+	return s.sender.Send(ctx, dest, text)
+}
+
+// SetDestinationURL validates and stores (or deletes when empty) a destination's Webhook URL in SQLite DB.
+// The raw URL is never written to logs.
+func (s *Service) SetDestinationURL(ctx context.Context, destID, rawURL string) (DestinationStatus, error) {
+	destID = strings.TrimSpace(destID)
+	dest, ok := s.destinationMap()[destID]
+	if !ok {
+		return DestinationStatus{}, fmt.Errorf("送信先 %q が見つかりません", destID)
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return s.DeleteDestinationURL(ctx, destID)
+	}
+	// Allow bypassing host validation only when the underlying WebhookSender is configured for tests.
+	skipHost := false
+	if ws, ok := s.sender.(*WebhookSender); ok && ws.skipHostValidation {
+		skipHost = true
+	}
+	if !skipHost {
+		if err := ValidateWebhookURL(dest.Type, rawURL); err != nil {
+			return DestinationStatus{}, err
+		}
+	}
+
+	nowStr := s.clk.NowRFC3339()
+	if err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO notify_destination_secrets (destination_id, webhook_url, updated_at)
+			VALUES (?, ?, ?)
+			ON CONFLICT(destination_id) DO UPDATE SET webhook_url = excluded.webhook_url, updated_at = excluded.updated_at
+		`, destID, rawURL, nowStr)
+		return err
+	}); err != nil {
+		return DestinationStatus{}, fmt.Errorf("Webhook URL の保存に失敗しました: %w", err)
+	}
+	if s.logger != nil {
+		s.logger.Info("notify", "webhook_url_updated", map[string]any{
+			"destination_id": destID,
+			"masked_url":     MaskWebhookURL(rawURL),
+		})
+	}
+	return s.getDestinationStatus(ctx, dest), nil
+}
+
+// DeleteDestinationURL removes the DB-stored Webhook URL for the given destination.
+func (s *Service) DeleteDestinationURL(ctx context.Context, destID string) (DestinationStatus, error) {
+	destID = strings.TrimSpace(destID)
+	dest, ok := s.destinationMap()[destID]
+	if !ok {
+		return DestinationStatus{}, fmt.Errorf("送信先 %q が見つかりません", destID)
+	}
+	if err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM notify_destination_secrets WHERE destination_id = ?`, destID)
+		return err
+	}); err != nil {
+		return DestinationStatus{}, fmt.Errorf("Webhook URL の削除に失敗しました: %w", err)
+	}
+	if s.logger != nil {
+		s.logger.Info("notify", "webhook_url_deleted", map[string]any{
+			"destination_id": destID,
+		})
+	}
+	return s.getDestinationStatus(ctx, dest), nil
+}
+
+func (s *Service) getDestinationStatus(ctx context.Context, d config.NotifyDestination) DestinationStatus {
+	rawURL, src := s.resolveDestinationURL(ctx, d)
+	hasDB := s.lookupDBURL(ctx, d.ID) != ""
+	st := DestinationStatus{
+		ID:         d.ID,
+		Type:       d.Type,
+		Env:        d.Env,
+		Enabled:    d.Enabled,
+		Configured: rawURL != "",
+		Source:     src,
+		HasDBURL:   hasDB,
+		MaskedURL:  MaskWebhookURL(rawURL),
+	}
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification_log WHERE destination_id = ? AND status = 'sent'`, d.ID).Scan(&st.SentCount)
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification_log WHERE destination_id = ? AND status = 'pending'`, d.ID).Scan(&st.PendingCount)
+	_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification_log WHERE destination_id = ? AND status = 'failed'`, d.ID).Scan(&st.FailedCount)
+	var lastErr sql.NullString
+	_ = s.db.SQL().QueryRowContext(ctx, `
+		SELECT last_error FROM notification_log
+		WHERE destination_id = ? AND last_error IS NOT NULL AND last_error != ''
+		ORDER BY updated_at DESC LIMIT 1
+	`, d.ID).Scan(&lastErr)
+	if lastErr.Valid {
+		st.LastError = lastErr.String
+	}
+	return st
 }
 
 func (s *Service) ListDestinationStatuses(ctx context.Context) ([]DestinationStatus, error) {
 	out := make([]DestinationStatus, 0, len(s.cfg.Notify.Destinations))
 	for _, d := range s.cfg.Notify.Destinations {
-		rawURL := s.sender.LookupURL(d.Env)
-		st := DestinationStatus{
-			ID:         d.ID,
-			Type:       d.Type,
-			Env:        d.Env,
-			Enabled:    d.Enabled,
-			Configured: rawURL != "",
-			MaskedURL:  MaskWebhookURL(rawURL),
-		}
-		_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification_log WHERE destination_id = ? AND status = 'sent'`, d.ID).Scan(&st.SentCount)
-		_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification_log WHERE destination_id = ? AND status = 'pending'`, d.ID).Scan(&st.PendingCount)
-		_ = s.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification_log WHERE destination_id = ? AND status = 'failed'`, d.ID).Scan(&st.FailedCount)
-		var lastErr sql.NullString
-		_ = s.db.SQL().QueryRowContext(ctx, `
-			SELECT last_error FROM notification_log
-			WHERE destination_id = ? AND last_error IS NOT NULL AND last_error != ''
-			ORDER BY updated_at DESC LIMIT 1
-		`, d.ID).Scan(&lastErr)
-		if lastErr.Valid {
-			st.LastError = lastErr.String
-		}
-		out = append(out, st)
+		out = append(out, s.getDestinationStatus(ctx, d))
 	}
 	return out, nil
 }
@@ -630,6 +740,53 @@ func (s *Service) HandleListDestinations(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeNotifyJSON(w, http.StatusOK, map[string]any{"destinations": list})
+}
+
+func (s *Service) HandleUpdateDestinationURL(w http.ResponseWriter, r *http.Request) {
+	destID := strings.TrimSpace(r.PathValue("id"))
+	if destID == "" {
+		writeNotifyError(w, http.StatusBadRequest, "送信先 ID を指定してください。")
+		return
+	}
+	var body struct {
+		WebhookURL string `json:"webhook_url"`
+	}
+	if err := decodeNotifyJSON(r, &body); err != nil {
+		writeNotifyError(w, http.StatusBadRequest, "リクエスト形式が不正です。")
+		return
+	}
+	st, err := s.SetDestinationURL(r.Context(), destID, body.WebhookURL)
+	if err != nil {
+		writeNotifyError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	msg := "Webhook URL を保存しました。"
+	if strings.TrimSpace(body.WebhookURL) == "" {
+		msg = "保存済みの Webhook URL を削除しました。"
+	}
+	writeNotifyJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"destination": st,
+		"message":     msg,
+	})
+}
+
+func (s *Service) HandleDeleteDestinationURL(w http.ResponseWriter, r *http.Request) {
+	destID := strings.TrimSpace(r.PathValue("id"))
+	if destID == "" {
+		writeNotifyError(w, http.StatusBadRequest, "送信先 ID を指定してください。")
+		return
+	}
+	st, err := s.DeleteDestinationURL(r.Context(), destID)
+	if err != nil {
+		writeNotifyError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeNotifyJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"destination": st,
+		"message":     "保存済みの Webhook URL を削除しました。",
+	})
 }
 
 func (s *Service) HandleTestSend(w http.ResponseWriter, r *http.Request) {

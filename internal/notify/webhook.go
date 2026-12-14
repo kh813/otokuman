@@ -147,6 +147,12 @@ type Sender interface {
 	LookupURL(envName string) string
 }
 
+// URLSender is an optional extension of Sender allowing delivery to an explicit URL
+// (such as a Webhook URL persisted in SQLite via the Web UI).
+type URLSender interface {
+	SendToURL(ctx context.Context, destType, rawURL, text string) error
+}
+
 // WebhookSender sends HTTP POST {"text": ...} requests without following redirects.
 type WebhookSender struct {
 	client             *http.Client
@@ -202,8 +208,16 @@ func (s *WebhookSender) Send(ctx context.Context, dest config.NotifyDestination,
 	if rawURL == "" {
 		return fmt.Errorf("環境変数 %s に Webhook URL が設定されていません", dest.Env)
 	}
+	return s.SendToURL(ctx, dest.Type, rawURL, text)
+}
+
+func (s *WebhookSender) SendToURL(ctx context.Context, destType, rawURL, text string) error {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return fmt.Errorf("Webhook URL が設定されていません")
+	}
 	if !s.skipHostValidation {
-		if err := ValidateWebhookURL(dest.Type, rawURL); err != nil {
+		if err := ValidateWebhookURL(destType, rawURL); err != nil {
 			return err
 		}
 	}

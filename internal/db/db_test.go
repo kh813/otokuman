@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,12 +47,16 @@ func TestOpenPragmasAndMigrations(t *testing.T) {
 	}
 
 	// Migrate from empty DB
+	embedded, err := LoadEmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
 	applied, preBackup, err := d.Migrate(ctx, backupDir, fc)
 	if err != nil {
 		t.Fatalf("Migrate failed: %v", err)
 	}
-	if applied != 1 {
-		t.Fatalf("applied = %d, want 1", applied)
+	if applied != len(embedded) {
+		t.Fatalf("applied = %d, want %d", applied, len(embedded))
 	}
 	if preBackup != "" {
 		t.Fatalf("expected no pre-backup for fresh DB, got %q", preBackup)
@@ -72,15 +77,16 @@ func TestOpenPragmasAndMigrations(t *testing.T) {
 		t.Fatalf("second Migrate = (%d, %v), want (0, nil)", applied2, err)
 	}
 
-	// Verify upgrade from v1 -> v2 creates pre-migration backup and keeps data intact
+	// Verify upgrade from current latest -> next version creates pre-migration backup and keeps data intact
 	migs, err := LoadEmbeddedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
+	nextVer := migs[len(migs)-1].Version + 1
 	migs = append(migs, Migration{
-		Version: 2,
-		Name:    "0002_test_upgrade.sql",
-		SQL:     `CREATE TABLE test_v2_marker (id INTEGER PRIMARY KEY); INSERT INTO test_v2_marker VALUES (42);`,
+		Version: nextVer,
+		Name:    fmt.Sprintf("%04d_test_upgrade.sql", nextVer),
+		SQL:     `CREATE TABLE test_upgrade_marker (id INTEGER PRIMARY KEY); INSERT INTO test_upgrade_marker VALUES (42);`,
 	})
 	appliedUp, preBk, err := d.MigrateWithList(ctx, migs, backupDir, fc)
 	if err != nil {
@@ -90,15 +96,15 @@ func TestOpenPragmasAndMigrations(t *testing.T) {
 		t.Fatalf("appliedUp = %d, want 1", appliedUp)
 	}
 	if preBk == "" {
-		t.Fatal("expected pre-migration backup path on v1->v2 upgrade")
+		t.Fatal("expected pre-migration backup path on schema upgrade")
 	}
 	if _, err := os.Stat(preBk); err != nil {
 		t.Fatalf("pre-migration backup file missing: %v", err)
 	}
 
 	ver, err := d.UserVersion(ctx)
-	if err != nil || ver != 2 {
-		t.Fatalf("user_version = (%d, %v), want 2", ver, err)
+	if err != nil || ver != nextVer {
+		t.Fatalf("user_version = (%d, %v), want %d", ver, err, nextVer)
 	}
 }
 

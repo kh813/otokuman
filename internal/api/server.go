@@ -38,6 +38,8 @@ type MediaHandler interface {
 // NotifyHandler handles notification destination listing, test send, and manual retry (Phase 5).
 type NotifyHandler interface {
 	HandleListDestinations(w http.ResponseWriter, r *http.Request)
+	HandleUpdateDestinationURL(w http.ResponseWriter, r *http.Request)
+	HandleDeleteDestinationURL(w http.ResponseWriter, r *http.Request)
 	HandleTestSend(w http.ResponseWriter, r *http.Request)
 	HandleRetry(w http.ResponseWriter, r *http.Request)
 	HasFailedNotifications(ctx context.Context) (bool, error)
@@ -162,6 +164,8 @@ func (s *Server) registerRoutes() {
 
 	// Notifications (Phase 5)
 	s.mux.HandleFunc("GET /api/notify/destinations", s.wrapNotify(func(h NotifyHandler, w http.ResponseWriter, r *http.Request) { h.HandleListDestinations(w, r) }))
+	s.mux.HandleFunc("PUT /api/notify/destinations/{id}/url", s.wrapNotify(func(h NotifyHandler, w http.ResponseWriter, r *http.Request) { h.HandleUpdateDestinationURL(w, r) }))
+	s.mux.HandleFunc("DELETE /api/notify/destinations/{id}/url", s.wrapNotify(func(h NotifyHandler, w http.ResponseWriter, r *http.Request) { h.HandleDeleteDestinationURL(w, r) }))
 	s.mux.HandleFunc("POST /api/notify/test", s.wrapNotify(func(h NotifyHandler, w http.ResponseWriter, r *http.Request) { h.HandleTestSend(w, r) }))
 	s.mux.HandleFunc("POST /api/notify/retry", s.wrapNotify(func(h NotifyHandler, w http.ResponseWriter, r *http.Request) { h.HandleRetry(w, r) }))
 

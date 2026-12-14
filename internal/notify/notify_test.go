@@ -271,3 +271,134 @@ func TestNotificationSchedulerIsolationCatchupRetryAndExpiryChange(t *testing.T)
 		t.Fatalf("unexpected gchat status: %+v", statuses[0])
 	}
 }
+
+func TestDBStoredWebhookURLMaskingPriorityAndDelivery(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	database, err := db.Open(filepath.Join(tmp, "notify_db_url.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	fc := clock.NewFixed(time.Date(2026, 12, 14, 17, 0, 0, 0, clock.JST()))
+	if _, _, err := database.Migrate(ctx, "", fc); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+
+	// 1. Strict host validation rejects invalid URLs and cross-type URLs
+	strictSender := NewWebhookSender(5, WithEnvLookup(func(string) string { return "" }))
+	strictSvc := NewService(cfg, database, strictSender, fc, nil)
+
+	if _, err := strictSvc.SetDestinationURL(ctx, "googlechat-main", "https://evil.example.com/hook"); err == nil {
+		t.Fatal("expected rejection for non-allowlisted host")
+	}
+	if _, err := strictSvc.SetDestinationURL(ctx, "googlechat-main", "https://hooks.slack.com/services/T1/B1/S1"); err == nil {
+		t.Fatal("expected rejection for slack URL on googlechat destination")
+	}
+	if _, err := strictSvc.SetDestinationURL(ctx, "unknown-dest", "https://chat.googleapis.com/v1/spaces/X/messages?key=k&token=t"); err == nil {
+		t.Fatal("expected rejection for unknown destination")
+	}
+
+	secretToken := "SUPER_SECRET_TOKEN_12345"
+	validGChat := "https://chat.googleapis.com/v1/spaces/AAA/messages?key=mykey&token=" + secretToken
+	st, err := strictSvc.SetDestinationURL(ctx, "googlechat-main", validGChat)
+	if err != nil {
+		t.Fatalf("SetDestinationURL failed: %v", err)
+	}
+	if !st.Configured || st.Source != "db" || !st.HasDBURL {
+		t.Fatalf("unexpected status after DB save: %+v", st)
+	}
+	if st.MaskedURL != "https://chat.googleapis.com/v1/***" {
+		t.Fatalf("MaskedURL = %q, want https://chat.googleapis.com/v1/***", st.MaskedURL)
+	}
+	if strings.Contains(st.MaskedURL, secretToken) {
+		t.Fatalf("MaskedURL leaked secret token: %q", st.MaskedURL)
+	}
+
+	// 2. HTTP handlers enforce Write-Only masking (raw URL never returned in JSON)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/notify/destinations", strictSvc.HandleListDestinations)
+	mux.HandleFunc("PUT /api/notify/destinations/{id}/url", strictSvc.HandleUpdateDestinationURL)
+	mux.HandleFunc("DELETE /api/notify/destinations/{id}/url", strictSvc.HandleDeleteDestinationURL)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/notify/destinations", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET destinations = %d, want 200", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), secretToken) {
+		t.Fatalf("GET destinations response leaked secret token: %s", rec.Body.String())
+	}
+
+	// 3. Environment variable takes precedence over DB-stored URL
+	envToken := "ENV_PRIORITY_TOKEN_999"
+	envURL := "https://chat.googleapis.com/v1/spaces/ENVSPACE/messages?key=ek&token=" + envToken
+	envSender := NewWebhookSender(5, WithEnvLookup(func(k string) string {
+		if k == "APP_WEBHOOK_GOOGLECHAT_MAIN_URL" {
+			return envURL
+		}
+		return ""
+	}))
+	envSvc := NewService(cfg, database, envSender, fc, nil)
+	envStatuses, err := envSvc.ListDestinationStatuses(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envStatuses[0].Source != "env" || !envStatuses[0].HasDBURL {
+		t.Fatalf("expected env precedence with HasDBURL=true, got %+v", envStatuses[0])
+	}
+
+	// 4. DELETE handler removes DB-stored URL
+	delRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/api/notify/destinations/googlechat-main/url", nil))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE destination URL = %d: %s", delRec.Code, delRec.Body.String())
+	}
+	afterDel, err := strictSvc.ListDestinationStatuses(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDel[0].Configured || afterDel[0].HasDBURL || afterDel[0].Source != "" {
+		t.Fatalf("expected unconfigured after delete, got %+v", afterDel[0])
+	}
+
+	// 5. Delivery using DB-stored URL works end-to-end (SendTest + SendPlainToAllEnabled)
+	var received []string
+	var rmu sync.Mutex
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		rmu.Lock()
+		received = append(received, body.Text)
+		rmu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockSrv.Close()
+
+	testSender := NewWebhookSender(5,
+		WithEnvLookup(func(string) string { return "" }),
+		WithSkipHostValidationForTest(),
+	)
+	testSvc := NewService(cfg, database, testSender, fc, nil)
+	if _, err := testSvc.SetDestinationURL(ctx, "googlechat-main", mockSrv.URL+"/v1/spaces/T/messages"); err != nil {
+		t.Fatalf("SetDestinationURL (mock) failed: %v", err)
+	}
+	if err := testSvc.SendTest(ctx, "googlechat-main"); err != nil {
+		t.Fatalf("SendTest via DB URL failed: %v", err)
+	}
+	resMap := testSvc.SendPlainToAllEnabled(ctx, "アップデート完了テスト")
+	if err := resMap["googlechat-main"]; err != nil {
+		t.Fatalf("SendPlainToAllEnabled via DB URL failed: %v", err)
+	}
+	rmu.Lock()
+	gotCount := len(received)
+	rmu.Unlock()
+	if gotCount != 2 {
+		t.Fatalf("received webhook count = %d, want 2", gotCount)
+	}
+}

@@ -1170,21 +1170,37 @@
         <h2 style="margin-top:0;">Webhook 通知設定・テスト</h2>
         <p style="font-size:0.85rem;color:var(--muted);">
           通知時刻: 毎日 ${esc(state.meta ? state.meta.notify_time : '09:00')} JST ／ 通知日数: ${(state.meta && state.meta.notify_days_before ? state.meta.notify_days_before.join('・') : '30・7・3・1・0')}日前<br>
-          ※ Webhook URL 本体はセキュリティ保護のため環境変数のみで管理され、画面にはマスク表示のみ行います。
+          ※ 入力した Webhook URL は DB（<code>app_data.db</code>）に保存されます。セキュリティ保護のため画面には一部マスキングして表示し、元の URL は再表示しません（環境変数が設定されている場合は環境変数が優先されます）。
         </p>
-        ${dests.length === 0 ? '<p style="color:var(--muted);">送信先が構成されていません。</p>' : dests.map((d) => `
-          <div class="log-item" style="flex-wrap:wrap;">
-            <div>
-              <div><strong>${esc(d.id)}</strong> <span class="badge badge-closed">${esc(d.type)}</span> ${d.enabled ? '<span class="badge badge-available">有効</span>' : '<span class="badge badge-closed">無効</span>'}</div>
-              <div style="font-size:0.82rem;color:var(--muted);font-family:monospace;">${esc(d.masked_url)} (${esc(d.env)})</div>
-              <div style="font-size:0.82rem;color:var(--muted);">送信済: ${d.sent_count} / 再試行待: ${d.pending_count} / 失敗: ${d.failed_count}${d.last_error ? ' ・ 直近エラー: ' + esc(d.last_error) : ''}</div>
+        ${dests.length === 0 ? '<p style="color:var(--muted);">送信先が構成されていません。</p>' : dests.map((d) => {
+          const placeholder = d.type === 'googlechat'
+            ? 'https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=...'
+            : (d.type === 'slack' ? 'https://hooks.slack.com/services/T.../B.../...' : 'https://...');
+          const srcBadge = d.source === 'env'
+            ? '<span class="badge badge-available">環境変数で設定済</span>'
+            : (d.source === 'db' ? '<span class="badge badge-available">DB に保存済</span>' : '<span class="badge badge-closed">未設定</span>');
+          return `
+          <div class="log-item" style="flex-direction:column;align-items:stretch;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
+              <div>
+                <div><strong>${esc(d.id)}</strong> <span class="badge badge-closed">${esc(d.type)}</span> ${d.enabled ? '<span class="badge badge-available">有効</span>' : '<span class="badge badge-closed">無効</span>'} ${srcBadge}</div>
+                <div style="font-size:0.82rem;color:var(--muted);font-family:monospace;margin-top:2px;">現在値: ${esc(d.masked_url)} <span style="opacity:0.8;">(環境変数: ${esc(d.env)})</span></div>
+                ${d.source === 'env' ? '<div style="font-size:0.78rem;color:var(--muted);">※ 環境変数が設定されているため、DB 保存値より環境変数が優先されます。</div>' : ''}
+                <div style="font-size:0.82rem;color:var(--muted);">送信済: ${d.sent_count} / 再試行待: ${d.pending_count} / 失敗: ${d.failed_count}${d.last_error ? ' ・ 直近エラー: ' + esc(d.last_error) : ''}</div>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-sm btn-secondary btn-notify-test" data-dest="${esc(d.id)}" ${!d.configured ? 'disabled' : ''}>テスト送信</button>
+                ${d.failed_count > 0 || d.pending_count > 0 ? `<button class="btn btn-sm btn-warn btn-notify-retry" data-dest="${esc(d.id)}">失敗通知を再送</button>` : ''}
+              </div>
             </div>
-            <div class="btn-group">
-              <button class="btn btn-sm btn-secondary btn-notify-test" data-dest="${esc(d.id)}" ${!d.configured ? 'disabled' : ''}>テスト送信</button>
-              ${d.failed_count > 0 || d.pending_count > 0 ? `<button class="btn btn-sm btn-warn btn-notify-retry" data-dest="${esc(d.id)}">失敗通知を再送</button>` : ''}
-            </div>
+            <form class="notify-url-form" data-dest="${esc(d.id)}" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <input type="password" class="notify-url-input" autocomplete="off" spellcheck="false" style="flex:1 1 260px;" placeholder="${esc(placeholder)}" aria-label="${esc(d.id)} の Webhook URL">
+              <button type="submit" class="btn btn-sm btn-primary btn-notify-save">URL を保存</button>
+              ${d.has_db_url ? `<button type="button" class="btn btn-sm btn-secondary btn-notify-clear" data-dest="${esc(d.id)}">保存済 URL を削除</button>` : ''}
+            </form>
           </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>
 
       <div class="card">
@@ -1280,6 +1296,52 @@
         await renderSettingsView();
       });
     }
+
+    document.querySelectorAll('.notify-url-form').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const dest = form.getAttribute('data-dest');
+        const input = form.querySelector('.notify-url-input');
+        const btn = form.querySelector('.btn-notify-save');
+        const val = input ? input.value.trim() : '';
+        if (!val) {
+          alert('Webhook URL を入力してください。');
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = '保存中...';
+        try {
+          const res = await apiFetch(`/api/notify/destinations/${encodeURIComponent(dest)}/url`, {
+            method: 'PUT',
+            body: JSON.stringify({ webhook_url: val })
+          });
+          showToast(res.message || `${dest} の Webhook URL を保存しました`);
+          await renderSettingsView();
+        } catch (err) {
+          alert(err.message);
+          btn.disabled = false;
+          btn.textContent = 'URL を保存';
+        }
+      });
+    });
+
+    document.querySelectorAll('.btn-notify-clear').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const dest = btn.getAttribute('data-dest');
+        if (!confirm(`${dest} に DB 保存されている Webhook URL を削除しますか？`)) return;
+        btn.disabled = true;
+        try {
+          const res = await apiFetch(`/api/notify/destinations/${encodeURIComponent(dest)}/url`, {
+            method: 'DELETE'
+          });
+          showToast(res.message || `${dest} の保存済み URL を削除しました`);
+          await renderSettingsView();
+        } catch (err) {
+          alert(err.message);
+          btn.disabled = false;
+        }
+      });
+    });
 
     document.querySelectorAll('.btn-notify-test').forEach((btn) => {
       btn.addEventListener('click', async () => {

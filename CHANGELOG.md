@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.2 (2026-12-14)
+
+- **Web 設定画面から Webhook URL（Google Chat / Slack）を登録・更新・削除できる機能を追加**:
+  - SQLite DB に `notify_destination_secrets` テーブルを追加（マイグレーション `0002_notify_secrets.sql`、自動バックアップ・復元対象に含まれる）
+  - Web UI の「Webhook 通知設定・テスト」カードにパスワード形式（Write-Only）の Webhook URL 入力欄・保存・削除ボタンを追加し、保存後は一部マスキング表示（例: `https://chat.googleapis.com/v1/***`）のみ返却
+  - 既存の許可ホスト検証（`chat.googleapis.com` / `hooks.slack.com`・HTTPS/443 限定・ログ非出力）を保存時にも適用。環境変数が設定されている場合は引き続き環境変数を優先
+
 ## v0.1.1 (2026-12-14)
 
 - **Windows タスクトレイ常駐アプリ (`otokuman-tray.exe`) を追加**:
