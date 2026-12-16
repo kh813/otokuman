@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # otokuman-ctl.sh
 # otokuman macOS / Linux 管理・ポータブル Python RapidOCR 環境構築スクリプト
-# Go バイナリと同じ INSTALL_DIR 配下に専用 venv (INSTALL_DIR/venv) と rapidocr-onnxruntime を自動構築します。
+# Go バイナリと同じ INSTALL_DIR 配下に専用 venv (INSTALL_DIR/venv) と RapidOCR (日本語専用モデル) を自動構築します。
 set -euo pipefail
 
-SCRIPT_VERSION="v0.1.2"
+SCRIPT_VERSION="v0.1.3"
 PY_STANDALONE_TAG="20261211"
 PY_STANDALONE_VER="3.12.16"
 PY_RELEASE_BASE="https://github.com/astral-sh/python-build-standalone/releases/download/${PY_STANDALONE_TAG}"
@@ -58,7 +58,7 @@ usage() {
   cat << EOF
 
 otokuman otokuman-ctl.sh ($SCRIPT_VERSION) 有効なオプション一覧 (macOS / Linux):
-  --setup-rapidocr        Go バイナリと同じディレクトリにポータブル Python + venv + rapidocr-onnxruntime を導入
+  --setup-rapidocr        Go バイナリと同じディレクトリにポータブル Python + venv + RapidOCR (日本語専用モデル) を導入
   --setup-ocr             Ollama 推奨モデルの設定ガイド・導入
   --ocr-model <名前>      併用する Ollama テキスト分析モデル名を指定 (例: qwen2.5:3b)
   --skip-ollama           Ollama モデル取得をスキップ（RapidOCR 単体で導入）
@@ -332,9 +332,9 @@ setup_rapidocr() {
   local cfg_path="$DATA_DIR/config.yaml"
   local base_py=""
 
-  log_info "専用 venv ($venv_dir) + rapidocr-onnxruntime を Go バイナリと同階層 ($INSTALL_DIR) へセットアップします..."
+  log_info "専用 venv ($venv_dir) + RapidOCR (日本語専用モデル) を Go バイナリと同階層 ($INSTALL_DIR) へセットアップします..."
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "DryRun: 既存 Python 3（またはポータブル Python）を用いて $venv_dir に rapidocr-onnxruntime をインストールし、$cfg_path を更新します。"
+    echo "DryRun: 既存 Python 3（またはポータブル Python）を用いて $venv_dir に rapidocr + onnxruntime (日本語専用モデル) をインストールし、$cfg_path を更新します。"
     return 0
   fi
 
@@ -390,14 +390,31 @@ setup_rapidocr() {
     "$base_py" -m venv "$venv_dir"
   fi
 
-  log_info "[3/5] rapidocr-onnxruntime をダウンロード・インストールします..."
+  log_info "[3/5] rapidocr + onnxruntime (日本語モデル対応) をダウンロード・インストールします..."
   local pip_prog="off"
   [ -t 2 ] && pip_prog="on"
-  "$venv_py" -m pip install --no-cache-dir --upgrade --prefer-binary --timeout 60 --retries 3 --disable-pip-version-check --progress-bar "$pip_prog" rapidocr-onnxruntime
+  "$venv_py" -m pip install --no-cache-dir --upgrade --prefer-binary --timeout 60 --retries 3 --disable-pip-version-check --progress-bar "$pip_prog" rapidocr onnxruntime
 
-  log_info "[4/5] rapidocr-onnxruntime のモデル初期化と実動作を確認します..."
-  "$venv_py" -X utf8 -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('RAPIDOCR_OK')" | grep -q "RAPIDOCR_OK"
-  log_info "rapidocr-onnxruntime 動作確認 OK"
+  log_info "[4/5] RapidOCR 日本語専用モデル (japan_PP-OCRv4_rec_mobile) の取得と実動作を確認します..."
+  "$venv_py" -X utf8 - <<'PYEOF' | grep -q "RAPIDOCR_JA_OK"
+import numpy as np
+from rapidocr import EngineType, LangRec, ModelType, OCRVersion, RapidOCR
+
+eng = RapidOCR(params={
+    "Det.engine_type": EngineType.ONNXRUNTIME,
+    "Det.ocr_version": OCRVersion.PPOCRV4,
+    "Det.model_type": ModelType.MOBILE,
+    "Rec.engine_type": EngineType.ONNXRUNTIME,
+    "Rec.ocr_version": OCRVersion.PPOCRV4,
+    "Rec.model_type": ModelType.MOBILE,
+    "Rec.lang_type": LangRec.JAPAN,
+})
+dummy = np.full((48, 160, 3), 255, dtype=np.uint8)
+eng(dummy, use_det=True, use_cls=False, use_rec=False)
+eng(dummy, use_det=False, use_cls=False, use_rec=True)
+print("RAPIDOCR_JA_OK")
+PYEOF
+  log_info "RapidOCR (日本語専用モデル) 動作確認 OK"
 
   log_info "[5/5] config.yaml と連携モデルを設定します..."
 

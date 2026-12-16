@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.3 (2026-12-17)
+
+- **OCR 文字起こしの日本語専用化・中国語簡体字の混入防止（三層対策）**:
+  - RapidOCR の Python 実行環境を公式 `rapidocr` + `onnxruntime` の**日本語専用認識モデル** (`japan_PP-OCRv4_rec_mobile.onnx` / `LangRec.JAPAN`・日本語 4,401 字辞書) へ切り替え、`--setup-rapidocr` 実行時に日本語モデルを事前ダウンロード・権限付与するよう更新（旧 `rapidocr_onnxruntime` 環境との後方互換も維持）
+  - Ollama VLM および RapidOCR+Ollama ハイブリッド分析プロンプトに「日本語（日本の常用漢字・新字体）のみで出力・中国語簡体字禁止」ルールを明記
+  - Go 側正規化パイプライン (`internal/ocr/ja_normalize.go`) に中国語簡体字・旧字体（鉄道・株主優待券で頻出する `乘`→`乗`、`车`→`車`、`铁`→`鉄`、`驿`→`駅`、`发`→`発`、`优`→`優`、`东`→`東` 等）から日本漢字（新字体）への自動変換フィルタを追加
+  - 将来のアイディアとして OCR 優先言語順の設定を `otokuman_v0.5.md` / `otokuman_todo.md` / `config.yaml.example` に追記
+
 ## v0.1.2 (2026-12-14)
 
 - **Web 設定画面から Webhook URL（Google Chat / Slack）を登録・更新・削除できる機能を追加**:

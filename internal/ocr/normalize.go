@@ -249,19 +249,19 @@ func ValidateAndNormalize(raw *RawExtraction, barcode BarcodeResult, validCatego
 	}
 
 	if raw != nil {
-		res.Issuer = deref(raw.Issuer)
-		res.Title = deref(raw.Title)
-		res.Conditions = deref(raw.Conditions)
-		res.AmountText = deref(raw.AmountText)
-		res.ValidFromText = deref(raw.ValidFromText)
-		res.ExpiresText = deref(raw.ExpiresText)
+		res.Issuer = NormalizeJapaneseKanji(deref(raw.Issuer))
+		res.Title = NormalizeJapaneseKanji(deref(raw.Title))
+		res.Conditions = NormalizeJapaneseKanji(deref(raw.Conditions))
+		res.AmountText = NormalizeJapaneseKanji(deref(raw.AmountText))
+		res.ValidFromText = NormalizeJapaneseKanji(deref(raw.ValidFromText))
+		res.ExpiresText = NormalizeJapaneseKanji(deref(raw.ExpiresText))
 
 		if domain.VoucherKind(raw.Kind).Valid() {
 			res.Kind = domain.VoucherKind(raw.Kind)
 		}
 
 		// Category guess must match an existing registered category (spec 7.5)
-		catGuess := deref(raw.CategoryGuess)
+		catGuess := NormalizeJapaneseKanji(deref(raw.CategoryGuess))
 		if catGuess != "" {
 			for _, vc := range validCategories {
 				if vc == catGuess {

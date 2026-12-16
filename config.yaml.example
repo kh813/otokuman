@@ -23,13 +23,14 @@ auth:
   allowed_emails: []
 
 ocr:
-  # rapidocr (Python 高速ローカル OCR・推奨) | ollama (ローカル VLM) | openai_compat
+  # rapidocr (Python 高速ローカル OCR・日本語専用モデル・推奨) | ollama (ローカル VLM) | openai_compat
+  # ※ 文字起こし言語は現在日本語（日本の常用漢字・新字体）優先固定です（将来的に優先言語順の設定を追加予定）
   provider: ollama
   # ollama / openai_compat 用（外部送信防止のためループバック 127.0.0.1 / localhost / ::1 のみ許可）
   base_url: "http://127.0.0.1:11434"
   # ollama 使用時のローカル VLM モデル名（例: qwen2.5vl:3b, gemma3:4b 等）
   model: ""
-  # rapidocr 使用時の Python 実行ファイルパス（空なら DATA_DIR\ocr-venv や PATH から自動検出）
+  # rapidocr 使用時の Python 実行ファイルパス（空なら INSTALL_DIR\venv や PATH から自動検出）
   python_bin: ""
   timeout_sec: 120
   max_image_px: 1600

@@ -310,16 +310,21 @@ func buildTextStructuringPrompt(ocrText string, categories []string) string {
 	if catList == "" {
 		catList = "飲食 / 買い物 / 交通 / レジャー / その他"
 	}
-	return fmt.Sprintf(`以下は日本の株主優待券・商品券・クーポン・ポイント券の画像を OCR で文字起こししたテキストです。
+	return fmt.Sprintf(`以下は日本の株主優待券・優待乗車券・商品券・クーポン・ポイント券の画像を OCR で文字起こししたテキストです。
 このテキストから券面の情報を分析し、指定された JSON スキーマのみを返してください。
-- issuer: 発行元（会社名・店舗グループ名・ブランド名など）
-- title: 券種名・内容（株主優待お食事券、割引券、ポイント券など）
-- kind: 金額なら "amount"、ポイントなら "points"、枚数/回数券なら "ticket"
-- amount_text: 優待の価値を表す金額・ポイント・枚数の表記（例: "1,000円", "500pt", "1枚"）。「3,000円以上お買い上げで500円割引」のような条件文の金額ではなく、実際に使える割引額・額面を選んでください
+【言語・文字ルール（厳守）】
+- すべての出力は必ず日本語（日本の常用漢字・新字体、ひらがな、カタカナ、英数字）のみで記述してください。
+- 中国語の簡体字・繁体字（例: 车・铁・发・优・东・电・运・买・卖・张・团・联・关・广・馆・饭・饮 等）は絶対に使用しないでください。
+- OCR テキストに簡体字や誤字が混入している場合（例: 「乘车券」→「乗車券」、「铁道」→「鉄道」、「股东优待」→「株主優待」）は、正しい日本の漢字（新字体）に直して出力してください。
+【抽出項目】
+- issuer: 発行元（鉄道会社名・企業名・店舗グループ名・ブランド名など）
+- title: 券種名・内容（株主優待乗車券、株主優待お食事券、割引券、ポイント券など）
+- kind: 金額なら "amount"、ポイントなら "points"、枚数/回数券/乗車券なら "ticket"
+- amount_text: 優待の価値を表す金額・ポイント・枚数の表記（例: "1,000円", "500pt", "1枚"）。「3,000円以上お買い上げで500円割引」のような条件文の金額ではなく、実際に使える割引額・額面・枚数を選んでください
 - valid_from_text: 利用開始日の表記（記載があれば）
 - expires_text: 有効期限の表記（和暦・西暦そのまま）
 - code: 券番号・PIN・クーポンコード（記載があれば）
-- conditions: 利用条件・対象店舗・お釣り不可などの注意事項
+- conditions: 利用条件・対象区間・対象店舗・お釣り不可などの注意事項
 - category_guess: 次のカテゴリ候補から最も近いもの1つ（該当なければ null）: %s
 - テキストに書かれていない情報は推測で捏造せず null を入れてください。
 
@@ -476,6 +481,11 @@ func (p *RapidOCRProvider) Extract(ctx context.Context, jpegBytes []byte, catego
 	engineName := resp.Engine
 	if engineName == "" {
 		engineName = "rapidocr-onnxruntime"
+	}
+
+	// Normalize any residual Simplified Chinese / non-Shinjitai glyphs into Japanese kanji
+	for i := range resp.Lines {
+		resp.Lines[i].Text = NormalizeJapaneseKanji(resp.Lines[i].Text)
 	}
 
 	orderedText := formatOrderedOCRText(resp.Lines)

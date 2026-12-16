@@ -4,7 +4,7 @@
 
 ## 特長
 
-- **完全ローカル OCR**: 外部の OCR / LLM API を使わず、完全ローカル環境（高速 Python `rapidocr-onnxruntime` + 軽量 Ollama テキスト分析、またはローカル Ollama VLM / OpenAI 互換サーバ）のみで動作します。券面画像や券番号は自宅サーバの外へ送信しません。
+- **完全ローカル OCR（日本語専用）**: 外部の OCR / LLM API を使わず、完全ローカル環境（高速 Python `rapidocr` 日本語専用モデル `japan_PP-OCRv4_rec_mobile` + 軽量 Ollama テキスト分析、またはローカル Ollama VLM / OpenAI 互換サーバ）のみで動作します。日本語の常用漢字・新字体を優先し、中国語簡体字への誤認識を防ぎます。券面画像や券番号は自宅サーバの外へ送信しません。
 - **正確な残高管理**: 利用 (`use`)・取消 (`cancel`)・補正 (`adjust`) を符号付きトランザクション履歴で管理し、`initial_amount + SUM(delta) = remaining_amount` を常時検証します。
 - **店頭提示画面**: 券番号・PIN の拡大表示に加え、QR / Code128 / EAN13 等のスキャン用バーコード画像を生成表示し、Wake Lock で画面点灯を維持します。
 - **Webhook 期限通知**: Slack / Google Chat の Incoming Webhook に複数送信先対応で期限リマインドを配信します（送信先ごとの独立状態・自動再試行・テスト送信対応）。
@@ -114,7 +114,7 @@ otokuman-ctl --help
 
 ### 4. OCR（高速 Python RapidOCR + 軽量 Ollama テキスト分析）のセットアップ
 
-**おすすめ・高速ハイブリッド構成**: 画像の文字起こしは Python `rapidocr-onnxruntime`（約 50MB・1〜2 秒、Go バイナリと同階層の `venv` にポータブル Python で自動構築）で行い、文字起こしテキストから社名・金額・ポイント・有効期限・利用条件を軽量 Ollama テキストモデル（`qwen2.5:3b` 等・テキストのみなので 1〜3 秒）で分類します：
+**おすすめ・高速ハイブリッド構成**: 画像の文字起こしは Python `rapidocr` + `onnxruntime` の**日本語専用認識モデル**（`japan_PP-OCRv4_rec_mobile.onnx`・1〜2 秒、Go バイナリと同階層の `venv` にポータブル Python で自動構築）で行い、文字起こしテキストから社名・金額・ポイント・有効期限・利用条件を軽量 Ollama テキストモデル（`qwen2.5:3b` 等・テキストのみなので 1〜3 秒）で分類します：
 
 ```powershell
 otokuman-ctl --setup-rapidocr

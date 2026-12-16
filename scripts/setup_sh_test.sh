@@ -124,7 +124,7 @@ SYM_TARGET_REAL="$(cd -P "$SYM_TARGET_DIR" && pwd)"
 assert_contains "$SYM_STATUS" "INSTALL_DIR     : $SYM_TARGET_REAL" "シンボリックリンク経由の実行でも実体フォルダを INSTALL_DIR として解決すること"
 
 DRY_OUT="$("$SETUP_SH" --setup-rapidocr --skip-ollama --skip-service --dry-run --install-dir "$TMP_INSTALL" --data-dir "$TMP_DATA" 2>&1)"
-assert_contains "$DRY_OUT" "rapidocr-onnxruntime" "--setup-rapidocr --dry-run が RapidOCR 導入計画を表示すること"
+assert_contains "$DRY_OUT" "rapidocr" "--setup-rapidocr --dry-run が RapidOCR 導入計画を表示すること"
 if [ ! -d "$TMP_INSTALL/python" ]; then
   pass "--dry-run では INSTALL_DIR/python を作成しないこと"
 else
@@ -194,7 +194,7 @@ assert_contains "$INF_JSON" '"ok": true' "rapidocr_extract.py が実画像に対
 if [ -x "$TMP_INSTALL/otokuman" ]; then
   GO_CHK="$(OTOKUMAN_INSTALL_DIR="$TMP_INSTALL" OTOKUMAN_DATA_DIR="$TMP_DATA" "$TMP_INSTALL/otokuman" check 2>&1)" || true
   assert_contains "$GO_CHK" "[OK] OCR" "Go バイナリ (otokuman check) がポータブル RapidOCR を [OK] と認識すること"
-  assert_contains "$GO_CHK" "rapidocr_onnxruntime" "Go バイナリ (otokuman check) が rapidocr_onnxruntime を検出すること"
+  assert_contains "$GO_CHK" "rapidocr (ja)" "Go バイナリ (otokuman check) が rapidocr (ja) 日本語モデルを検出すること"
 
   # Regression test: 4-space indented YAML (without python_bin) AND misaligned 2-space python_bin inside 4-space ocr:
   TMP_DATA_4SP="$TMP_ROOT/data-4space"

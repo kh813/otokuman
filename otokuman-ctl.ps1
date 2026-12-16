@@ -62,7 +62,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.1.2"
+$ScriptVersion = "v0.1.3"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -1806,9 +1806,9 @@ function Invoke-RapidOcrSetup {
     $venvDir = Join-Path $InstallDir "venv"
     $venvPy = Join-Path $venvDir "Scripts\python.exe"
 
-    Write-SetupLog "INFO" "ポータブル Python + venv + rapidocr-onnxruntime を Go バイナリと同階層 ($InstallDir) へセットアップします..."
+    Write-SetupLog "INFO" "ポータブル Python + venv + RapidOCR (日本語専用モデル) を Go バイナリと同階層 ($InstallDir) へセットアップします..."
     if ($WhatIfPreference) {
-        Write-Host "WhatIf: ポータブル Python を $pyDir に展開し、$venvDir に rapidocr-onnxruntime をインストールして $CfgPath の ocr.provider=rapidocr を設定します。"
+        Write-Host "WhatIf: ポータブル Python を $pyDir に展開し、$venvDir に rapidocr + onnxruntime (日本語専用モデル) をインストールして $CfgPath の ocr.provider=rapidocr を設定します。"
         return
     }
 
@@ -1824,31 +1824,51 @@ function Invoke-RapidOcrSetup {
         }
     }
 
-    Write-SetupLog "INFO" "[3/5] rapidocr-onnxruntime をダウンロード・インストールします（初回のみ数十秒かかります）..."
+    Write-SetupLog "INFO" "[3/5] rapidocr + onnxruntime (日本語モデル対応) をダウンロード・インストールします（初回のみ数十秒かかります）..."
     $pipProgArg = if (Test-IsInteractiveConsole) { "on" } else { "off" }
     $prevPipEAP = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & $venvPy -m pip install --no-cache-dir --upgrade --prefer-binary --timeout 60 --retries 3 --disable-pip-version-check --progress-bar $pipProgArg rapidocr-onnxruntime
+    & $venvPy -m pip install --no-cache-dir --upgrade --prefer-binary --timeout 60 --retries 3 --disable-pip-version-check --progress-bar $pipProgArg rapidocr onnxruntime
     $pipExit = $LASTEXITCODE
     $ErrorActionPreference = $prevPipEAP
     if ($pipExit -ne 0) {
-        throw "rapidocr-onnxruntime のインストールに失敗しました (exit code: $pipExit)。"
+        throw "rapidocr / onnxruntime のインストールに失敗しました (exit code: $pipExit)。"
     }
 
-    Write-SetupLog "INFO" "[4/5] RapidOCR 推論モデル初期化と動作確認を行います（初回はモデル取得に十数秒かかります）..."
+    Write-SetupLog "INFO" "[4/5] RapidOCR 日本語専用モデル (japan_PP-OCRv4_rec_mobile) の取得と動作確認を行います（初回は十数秒かかります）..."
+    $chkPyFile = Join-Path $env:TEMP ("otokuman-rapidocr-warmup-" + [Guid]::NewGuid().ToString("N") + ".py")
     $chkOutFile = Join-Path $env:TEMP ("otokuman-rapidocr-chk-" + [Guid]::NewGuid().ToString("N") + ".out")
     $chkErrFile = Join-Path $env:TEMP ("otokuman-rapidocr-chk-" + [Guid]::NewGuid().ToString("N") + ".err")
     try {
-        $chkProc = Start-Process -FilePath $venvPy -ArgumentList @("-X", "utf8", "-c", "`"from rapidocr_onnxruntime import RapidOCR; RapidOCR(); print('RAPIDOCR_OK')`"") -NoNewWindow -PassThru -RedirectStandardOutput $chkOutFile -RedirectStandardError $chkErrFile
-        $chkExit = Wait-ProcessWithSpinner -Process $chkProc -Label "RapidOCR 推論モデルを初期化・検証中" -TimeoutSec 180
+        $warmupPy = @"
+import numpy as np
+from rapidocr import EngineType, LangRec, ModelType, OCRVersion, RapidOCR
+
+eng = RapidOCR(params={
+    "Det.engine_type": EngineType.ONNXRUNTIME,
+    "Det.ocr_version": OCRVersion.PPOCRV4,
+    "Det.model_type": ModelType.MOBILE,
+    "Rec.engine_type": EngineType.ONNXRUNTIME,
+    "Rec.ocr_version": OCRVersion.PPOCRV4,
+    "Rec.model_type": ModelType.MOBILE,
+    "Rec.lang_type": LangRec.JAPAN,
+})
+dummy = np.full((48, 160, 3), 255, dtype=np.uint8)
+eng(dummy, use_det=True, use_cls=False, use_rec=False)
+eng(dummy, use_det=False, use_cls=False, use_rec=True)
+print("RAPIDOCR_JA_OK")
+"@
+        [System.IO.File]::WriteAllText($chkPyFile, $warmupPy, (New-Object System.Text.UTF8Encoding($false)))
+        $chkProc = Start-Process -FilePath $venvPy -ArgumentList @("-X", "utf8", "`"$chkPyFile`"") -NoNewWindow -PassThru -RedirectStandardOutput $chkOutFile -RedirectStandardError $chkErrFile
+        $chkExit = Wait-ProcessWithSpinner -Process $chkProc -Label "RapidOCR 日本語モデルを初期化・検証中" -TimeoutSec 240
         $chkStdOut = if (Test-Path $chkOutFile) { Get-Content -Path $chkOutFile -Raw -ErrorAction SilentlyContinue } else { "" }
         $chkStdErr = if (Test-Path $chkErrFile) { Get-Content -Path $chkErrFile -Raw -ErrorAction SilentlyContinue } else { "" }
         $chk = ("$chkStdOut`n$chkStdErr").Trim()
-        if ($chkExit -ne 0 -or $chk -notmatch 'RAPIDOCR_OK') {
-            throw "rapidocr-onnxruntime の動作確認に失敗しました (exit=$chkExit): $chk"
+        if ($chkExit -ne 0 -or $chk -notmatch 'RAPIDOCR_JA_OK') {
+            throw "RapidOCR (日本語モデル) の動作確認に失敗しました (exit=$chkExit): $chk"
         }
     } finally {
-        Remove-Item -Path $chkOutFile, $chkErrFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path $chkPyFile, $chkOutFile, $chkErrFile -Force -ErrorAction SilentlyContinue
     }
 
     Write-SetupLog "INFO" "[5/5] アクセス権限と config.yaml の反映を行います..."

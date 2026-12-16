@@ -79,8 +79,9 @@ func NewProvider(cfg config.OCRConfig, httpClient *http.Client) (Provider, error
 
 func buildPrompt(categories []string) string {
 	catList := strings.Join(categories, " / ")
-	return fmt.Sprintf(`あなたは日本の株主優待券・クーポン・ポイント券の読み取り専用アシスタントです。
+	return fmt.Sprintf(`あなたは日本の株主優待券・優待乗車券・クーポン・ポイント券の読み取り専用アシスタントです。
 画像に書かれている内容だけを抽出してください。
+すべての出力テキストは必ず日本語（日本の常用漢字・新字体、ひらがな、カタカナ、英数字）のみで記述し、中国語の簡体字・繁体字（例: 车・铁・发・优・东・电・运 等）は絶対に使用しないでください。
 書かれていない項目は必ず null にしてください。推測や補完はしないでください。
 日付や金額は画像の表記どおりの文字列で返してください（和暦や「まで」もそのまま）。
 category_guess は次の登録済みカテゴリ名から最も近いものを1つ選ぶか、該当なければ null にしてください: [%s]

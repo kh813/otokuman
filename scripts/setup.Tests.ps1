@@ -248,7 +248,7 @@ try {
         foreach ($rArg in @("-SetupRapidOcr", "--setup-rapidocr", "setup-rapidocr")) {
             $res = Invoke-SetupCLI -ArgList @($rArg, "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
             Assert-Equal 0 $res.ExitCode "otokuman-ctl.ps1 $rArg -WhatIf が exit 0 で終了すること"
-            Assert-True ($res.Output -match "rapidocr-onnxruntime") "otokuman-ctl.ps1 $rArg -WhatIf が RapidOCR セットアップ経路に入ること"
+            Assert-True ($res.Output -match "rapidocr") "otokuman-ctl.ps1 $rArg -WhatIf が RapidOCR セットアップ経路に入ること"
         }
         $resHybrid = Invoke-SetupCLI -ArgList @("--setup-rapidocr", "-OcrModel", "qwen2.5:3b", "-WhatIf", "-InstallDir", $tmpInstall, "-DataDir", $tmpData)
         Assert-Equal 0 $resHybrid.ExitCode "otokuman-ctl.ps1 --setup-rapidocr -OcrModel qwen2.5:3b -WhatIf が許可されること"
@@ -271,7 +271,7 @@ try {
     if ($isAdminNow) {
         $cmdRapid = Invoke-SetupCommand "--setup-rapidocr -WhatIf -InstallDir '$tmpInstall' -DataDir '$tmpData'"
         Assert-Equal 0 $cmdRapid.ExitCode "対話PS: otokuman-ctl.ps1 --setup-rapidocr -WhatIf が exit 0 で成功すること (out=$($cmdRapid.Output))"
-        Assert-True ($cmdRapid.Output -match "rapidocr-onnxruntime") "対話PS: --setup-rapidocr が RapidOCR 処理に入ること"
+        Assert-True ($cmdRapid.Output -match "rapidocr") "対話PS: --setup-rapidocr が RapidOCR 処理に入ること"
 
         $cmdRapidSkip = Invoke-SetupCommand "--setup-rapidocr --skip-ollama -WhatIf -InstallDir '$tmpInstall' -DataDir '$tmpData'"
         Assert-Equal 0 $cmdRapidSkip.ExitCode "対話PS: otokuman-ctl.ps1 --setup-rapidocr --skip-ollama -WhatIf が exit 0 で成功すること (out=$($cmdRapidSkip.Output))"
@@ -527,7 +527,7 @@ timezone: "Asia/Tokyo"
             if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $true }
             $env:OTOKUMAN_INSTALL_DIR = $prevInst
             $env:OTOKUMAN_DATA_DIR = $prevData
-            Assert-True ($goChk -match '\[OK\] OCR.*rapidocr_onnxruntime') "Windows 実機 E2E: Go バイナリ (otokuman.exe check) がポータブル RapidOCR を [OK] と認識すること (out=$goChk)"
+            Assert-True ($goChk -match '\[OK\] OCR.*rapidocr') "Windows 実機 E2E: Go バイナリ (otokuman.exe check) がポータブル RapidOCR (日本語モデル) を [OK] と認識すること (out=$goChk)"
         }
     }
 
