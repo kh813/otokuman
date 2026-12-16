@@ -509,8 +509,14 @@ timezone: "Asia/Tokyo"
             $testPng = Join-Path $tmpRoot "test_voucher.png"
             $extractPy = Join-Path (Split-Path -Parent $PSScriptRoot) "internal\ocr\rapidocr_extract.py"
             & $venvPy -c "import struct,zlib,sys; w,h=200,80; raw=b''.join(b'\x00'+b'\xff\xff\xff'*w for _ in range(h)); ch=lambda t,d: struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff); open(sys.argv[1],'wb').write(b'\x89PNG\r\n\x1a\n'+ch(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+ch(b'IDAT',zlib.compress(raw))+ch(b'IEND',b''))" $testPng
+            $prevInfEAP = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $false }
             $infOut = (& $venvPy -X utf8 $extractPy $testPng 2>&1 | Out-String)
-            Assert-True ($LASTEXITCODE -eq 0 -and $infOut -match '"ok":\s*true') "Windows 実機 E2E: rapidocr_extract.py が実画像に対して推論成功 (ok: true) を返すこと (out=$infOut)"
+            $infExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevInfEAP
+            if ($PSVersionTable.PSVersion.Major -ge 7) { $PSNativeCommandUseErrorActionPreference = $true }
+            Assert-True ($infExit -eq 0 -and $infOut -match '"ok":\s*true') "Windows 実機 E2E: rapidocr_extract.py が実画像に対して推論成功 (ok: true) を返すこと (exit=$infExit, out=$infOut)"
         }
 
         $e2eWeb = Join-Path $e2eInstall "otokuman.exe"
