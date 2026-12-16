@@ -4,7 +4,7 @@
 # Go バイナリと同じ INSTALL_DIR 配下に専用 venv (INSTALL_DIR/venv) と RapidOCR (日本語専用モデル) を自動構築します。
 set -euo pipefail
 
-SCRIPT_VERSION="v0.1.3"
+SCRIPT_VERSION="v0.1.4"
 PY_STANDALONE_TAG="20261211"
 PY_STANDALONE_VER="3.12.16"
 PY_RELEASE_BASE="https://github.com/astral-sh/python-build-standalone/releases/download/${PY_STANDALONE_TAG}"

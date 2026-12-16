@@ -29,6 +29,16 @@ func TestResolveLocalEndpoint(t *testing.T) {
 	if port != "18080" || url != "http://127.0.0.1:18080" {
 		t.Fatalf("custom config = (%q, %q), want (18080, http://127.0.0.1:18080)", port, url)
 	}
+
+	// HTTPS enabled in config.yaml
+	tlsCfgPath := filepath.Join(t.TempDir(), "tls_config.yaml")
+	if err := os.WriteFile(tlsCfgPath, []byte("server:\n  listen: \"0.0.0.0:8443\"\n  tls:\n    enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	port, url = ResolveLocalEndpoint(tlsCfgPath)
+	if port != "8443" || url != "https://127.0.0.1:8443" {
+		t.Fatalf("tls config = (%q, %q), want (8443, https://127.0.0.1:8443)", port, url)
+	}
 }
 
 func TestPollStatusStates(t *testing.T) {

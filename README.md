@@ -265,6 +265,31 @@ otokuman-ctl --start
 
 ---
 
+## セキュリティ機能（SSL/HTTPS・パスワードロック）
+
+Web 管理画面の **「設定 → セキュリティ設定（SSL / パスワードロック）」** から GUI で簡単に設定できます。
+
+### SSL / HTTPS（自己署名証明書の自動生成＋任意証明書への差し替え）
+- 設定画面で **「SSL (HTTPS) を有効にする」** をオンにして保存し、サービスを再起動（タスクトレイの「サービスを再起動」または `otokuman-ctl --restart`）すると HTTPS で待ち受けます。
+- 証明書パスを空欄のまま有効にすると、`C:\ProgramData\otokuman\certs\selfsigned.crt` / `selfsigned.key`（ECDSA P-256、10 年有効、`localhost`・ホスト名・`127.0.0.1`・LAN IP を SAN に含む自己署名証明書）を自動生成して利用します。
+- 任意の SSL 証明書に差し替えたい場合は、設定画面（または `config.yaml` の `server.tls.cert_file` / `server.tls.key_file`）に証明書と秘密鍵のパスを指定して再起動してください。
+- `updater.exe`・`otokuman-tray.exe`・`otokuman-ctl.ps1` のローカルヘルスチェックは自動的に HTTPS（自己署名証明書含む）へ対応します。
+
+### パスワードロック（アプリ組み込み Basic 認証）
+- 設定画面からユーザー名（既定 `otokuman`）とパスワード（6文字以上）を保存すると、**再起動不要で即座に HTTP Basic 認証が有効**になり、ブラウザアクセス時にログインダイアログが表示されます。
+- パスワードは PBKDF2-HMAC-SHA256（ランダムソルト）でハッシュ化して DB（`app_data.db`）に保存され、同一 IP から 5 回連続失敗すると 30 秒間一時ロックされます。
+- パスワードを忘れた場合は、管理者 PowerShell から以下で復旧・解除できます：
+
+```powershell
+# パスワードロックを強制解除
+& "C:\Program Files\otokuman\otokuman.exe" passwd --disable
+
+# パスワードを再設定
+& "C:\Program Files\otokuman\otokuman.exe" passwd --user otokuman --password "新しいパスワード"
+```
+
+---
+
 ## Windows タスクトレイ常駐アプリ (`otokuman-tray.exe`)
 
 Windows 版の配布 ZIP には、通知領域（タスクトレイ）に常駐する軽量管理アプリ **`otokuman-tray.exe`** が同梱されています。導入時に Windows ログオン時の自動起動（`HKLM\...\Run`）へ自動登録され、アンインストール時（`otokuman-ctl --uninstall`）に自動解除されます（登録・起動を行わない場合は `-NoTray` を指定します）。

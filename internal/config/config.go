@@ -24,17 +24,26 @@ type Config struct {
 	Timezone string       `yaml:"timezone"`
 }
 
+type TLSConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	CertFile string `yaml:"cert_file,omitempty"`
+	KeyFile  string `yaml:"key_file,omitempty"`
+}
+
 type ServerConfig struct {
-	Listen    string `yaml:"listen"`
-	PublicURL string `yaml:"public_url"`
-	StaticDir string `yaml:"static_dir"`
+	Listen    string    `yaml:"listen"`
+	PublicURL string    `yaml:"public_url"`
+	StaticDir string    `yaml:"static_dir"`
+	TLS       TLSConfig `yaml:"tls,omitempty"`
 }
 
 type AuthConfig struct {
-	Mode          string   `yaml:"mode"`
-	TeamDomain    string   `yaml:"team_domain"`
-	Audience      string   `yaml:"audience"`
-	AllowedEmails []string `yaml:"allowed_emails"`
+	Mode              string   `yaml:"mode"`
+	TeamDomain        string   `yaml:"team_domain"`
+	Audience          string   `yaml:"audience"`
+	AllowedEmails     []string `yaml:"allowed_emails"`
+	BasicUsername     string   `yaml:"basic_username,omitempty"`
+	BasicPasswordHash string   `yaml:"basic_password_hash,omitempty"`
 }
 
 type OCRConfig struct {
@@ -282,7 +291,11 @@ func (c *Config) Validate(opts ValidateOptions) error {
 		}
 	}
 
-	// 2. Auth validation (Cloudflare Access is optional and disabled by default: mode=none)
+	if (strings.TrimSpace(c.Server.TLS.CertFile) == "") != (strings.TrimSpace(c.Server.TLS.KeyFile) == "") {
+		return fmt.Errorf("server.tls.cert_file と server.tls.key_file は両方指定するか、両方空（自己署名証明書を自動生成）にしてください")
+	}
+
+	// 2. Auth validation (Cloudflare Access / built-in Basic password lock / none)
 	switch c.Auth.Mode {
 	case "cf_access":
 		if opts.RequireServeAuth {
@@ -293,10 +306,12 @@ func (c *Config) Validate(opts ValidateOptions) error {
 				return fmt.Errorf("auth.audience (AUD タグ) を設定してください")
 			}
 		}
+	case "basic":
+		// Built-in Basic authentication (credentials may come from config hash or DB)
 	case "none":
-		// Local / LAN access without Cloudflare Access (default)
+		// Local / LAN access without external auth (default; DB-backed password lock may still be enabled via UI)
 	default:
-		return fmt.Errorf("auth.mode が不正です (%q): none または cf_access を指定してください", c.Auth.Mode)
+		return fmt.Errorf("auth.mode が不正です (%q): none, basic, cf_access のいずれかを指定してください", c.Auth.Mode)
 	}
 
 	// 3. OCR validation (loopback-only to prevent external OCR leakage)

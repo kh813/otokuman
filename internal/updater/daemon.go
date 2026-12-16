@@ -2,6 +2,7 @@ package updater
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -139,13 +140,21 @@ func NewDaemon(
 
 func (d *Daemon) defaultHealthCheck(ctx context.Context) error {
 	c := &http.Client{Timeout: 3 * time.Second}
+	scheme := "http"
+	if d.cfg.Server.TLS.Enabled {
+		scheme = "https"
+		// Loopback health check only: allow self-signed certificates on 127.0.0.1.
+		c.Transport = &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		}
+	}
 	target := d.cfg.Server.Listen
 	if host, port, err := net.SplitHostPort(target); err == nil {
 		if host == "" || host == "0.0.0.0" || host == "::" {
 			target = net.JoinHostPort("127.0.0.1", port)
 		}
 	}
-	url := "http://" + target + "/healthz"
+	url := scheme + "://" + target + "/healthz"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err

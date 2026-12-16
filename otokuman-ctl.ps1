@@ -62,7 +62,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.1.3"
+$ScriptVersion = "v0.1.4"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"
@@ -1058,13 +1058,67 @@ function Ensure-ServicesRegistered {
     }
 }
 
+function Get-ConfiguredScheme {
+    param([string]$CfgPath)
+    if ($CfgPath -and (Test-Path $CfgPath)) {
+        try {
+            $lines = Get-Content -Path $CfgPath -Encoding UTF8 -ErrorAction SilentlyContinue
+            $inServer = $false
+            $inTls = $false
+            $tlsIndent = -1
+            foreach ($line in $lines) {
+                if ($line -match '^\s*#' -or [string]::IsNullOrWhiteSpace($line)) { continue }
+                if ($line -match '^server:\s*$') { $inServer = $true; $inTls = $false; continue }
+                if ($inServer -and $line -match '^\S') { $inServer = $false; $inTls = $false }
+                if ($inServer -and $line -match '^(\s+)tls:\s*$') {
+                    $inTls = $true
+                    $tlsIndent = $Matches[1].Length
+                    continue
+                }
+                if ($inTls) {
+                    if ($line -match '^(\s*)\S' -and $Matches[1].Length -le $tlsIndent) {
+                        $inTls = $false
+                        continue
+                    }
+                    if ($line -match '^\s+enabled:\s*(true|false)\b') {
+                        if ($Matches[1].ToLowerInvariant() -eq 'true') { return 'https' }
+                        return 'http'
+                    }
+                }
+            }
+        } catch {}
+    }
+    return "http"
+}
+
+function Invoke-LocalOtokumanJson {
+    param(
+        [string]$Uri,
+        [int]$TimeoutSec = 3
+    )
+    if ($Uri -like 'https://127.0.0.1:*' -or $Uri -like 'https://localhost:*') {
+        if ($PSVersionTable.PSVersion.Major -ge 7) {
+            return Invoke-RestMethod -Uri $Uri -TimeoutSec $TimeoutSec -SkipCertificateCheck
+        }
+        $prevCallback = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
+        try {
+            [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+            return Invoke-RestMethod -Uri $Uri -TimeoutSec $TimeoutSec
+        } finally {
+            [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $prevCallback
+        }
+    }
+    return Invoke-RestMethod -Uri $Uri -TimeoutSec $TimeoutSec
+}
+
 function Wait-HealthCheck {
     param([string]$CfgPath, [string]$ExpectedVersion = "", [int]$TimeoutSeconds = 15)
     $port = Get-ConfiguredPort -CfgPath $CfgPath
+    $scheme = Get-ConfiguredScheme -CfgPath $CfgPath
     $hz = $null
     for ($i = 0; $i -lt $TimeoutSeconds; $i++) {
         try {
-            $hz = Invoke-RestMethod -Uri "http://127.0.0.1:$port/healthz" -TimeoutSec 2
+            $hz = Invoke-LocalOtokumanJson -Uri "${scheme}://127.0.0.1:$port/healthz" -TimeoutSec 2
             if ($hz) { break }
         } catch {}
         Start-Sleep -Seconds 1
@@ -1080,11 +1134,11 @@ function Wait-HealthCheck {
             Write-SetupLog "ERROR" "稼働中バージョン ($liveVer) が期待 ($ExpectedVersion) と一致しません！"
         }
     } else {
-        Write-SetupLog "WARN" "http://127.0.0.1:$port/healthz から応答がありません（config.yaml の設定またはイベントログを確認してください）。"
+        Write-SetupLog "WARN" "${scheme}://127.0.0.1:$port/healthz から応答がありません（config.yaml の設定またはイベントログを確認してください）。"
     }
 
     try {
-        $rz = Invoke-RestMethod -Uri "http://127.0.0.1:$port/readyz" -TimeoutSec 3
+        $rz = Invoke-LocalOtokumanJson -Uri "${scheme}://127.0.0.1:$port/readyz" -TimeoutSec 3
         if ($rz) {
             Write-SetupLog "INFO" "レディネス確認: ocr_ready=$($rz.ocr_ready) ($($rz.ocr_detail))"
         }
@@ -1111,9 +1165,10 @@ function Show-VersionSummary {
 
     $svcPath = Get-ServiceBinaryPath -SvcName $WebappServiceName
     $port = Get-ConfiguredPort -CfgPath $CfgPath
+    $scheme = Get-ConfiguredScheme -CfgPath $CfgPath
     $liveVer = "(応答なし)"
     try {
-        $hz = Invoke-RestMethod -Uri "http://127.0.0.1:$port/healthz" -TimeoutSec 3
+        $hz = Invoke-LocalOtokumanJson -Uri "${scheme}://127.0.0.1:$port/healthz" -TimeoutSec 3
         if ($hz -and $hz.version) {
             $liveVer = "$($hz.version)"
         }
@@ -1238,18 +1293,19 @@ function Show-OtokumanStatus {
     }
 
     $port = Get-ConfiguredPort -CfgPath $CfgPath
+    $scheme = Get-ConfiguredScheme -CfgPath $CfgPath
     $listeners = @(Get-PortListeners -Port ([int]$port))
     foreach ($l in $listeners) {
         Write-Host "  ポート $port 待ち受け : $($l.Name) (PID=$($l.PID)) -> $($l.Path)"
     }
     try {
-        $hz = Invoke-RestMethod -Uri "http://127.0.0.1:$port/healthz" -TimeoutSec 3
+        $hz = Invoke-LocalOtokumanJson -Uri "${scheme}://127.0.0.1:$port/healthz" -TimeoutSec 3
         Write-Host "  /healthz 応答        : OK (status=$($hz.status), version=$($hz.version))"
     } catch {
-        Write-Host "  /healthz 応答        : 応答なし (http://127.0.0.1:$port/healthz)"
+        Write-Host "  /healthz 応答        : 応答なし (${scheme}://127.0.0.1:$port/healthz)"
     }
     try {
-        $rz = Invoke-RestMethod -Uri "http://127.0.0.1:$port/readyz" -TimeoutSec 3
+        $rz = Invoke-LocalOtokumanJson -Uri "${scheme}://127.0.0.1:$port/readyz" -TimeoutSec 3
         Write-Host "  /readyz 応答         : db_ok=$($rz.db_ok), ocr_ready=$($rz.ocr_ready) ($($rz.ocr_detail))"
     } catch {
         Write-Host "  /readyz 応答         : 応答なし"
@@ -1269,11 +1325,12 @@ function Show-AccessURLs {
     }
     $port = "8080"
     if ($listenAddr -match ':(\d+)$') { $port = $Matches[1] }
+    $scheme = Get-ConfiguredScheme -CfgPath $CfgPath
 
     Write-Host ""
     Write-Host "============================================================"
     Write-Host "otokuman アクセス URL:"
-    Write-Host "  この PC から : http://127.0.0.1:$port/"
+    Write-Host "  この PC から : ${scheme}://127.0.0.1:$port/"
     if ($listenAddr -match '^(0\.0\.0\.0|\[::\]|):') {
         $lanIPs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Where-Object {
@@ -1282,10 +1339,10 @@ function Show-AccessURLs {
                 $_.PrefixOrigin -ne 'WellKnown'
             } | Select-Object -ExpandProperty IPAddress -Unique)
         foreach ($ip in $lanIPs) {
-            Write-Host "  LAN 内から   : http://${ip}:$port/"
+            Write-Host "  LAN 内から   : ${scheme}://${ip}:$port/"
         }
     } else {
-        Write-Host "  指定アドレス : http://$listenAddr/"
+        Write-Host "  指定アドレス : ${scheme}://$listenAddr/"
     }
     Write-Host "  設定ファイル : $CfgPath"
     Write-Host "============================================================"
@@ -2169,9 +2226,10 @@ if ($Upgrade -or $ForceUpgrade) {
     # On normal --upgrade, if already running the exact same version, skip redundant download
     if (-not $isForce -and ($beforeVer -eq $tag)) {
         $portNow = Get-ConfiguredPort -CfgPath $cfgPath
+        $schemeNow = Get-ConfiguredScheme -CfgPath $cfgPath
         $liveNow = ""
         try {
-            $hzNow = Invoke-RestMethod -Uri "http://127.0.0.1:$portNow/healthz" -TimeoutSec 2
+            $hzNow = Invoke-LocalOtokumanJson -Uri "${schemeNow}://127.0.0.1:$portNow/healthz" -TimeoutSec 2
             if ($hzNow -and $hzNow.version) { $liveNow = "$($hzNow.version)" }
         } catch {}
         if ($liveNow -eq $tag) {

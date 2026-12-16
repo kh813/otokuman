@@ -11,11 +11,22 @@ server:
   public_url: ""
   # 空ならバイナリ埋め込み静的ファイルを使用（開発時のみ外部ディレクトリを指定）
   static_dir: ""
+  # SSL/TLS (HTTPS) 設定
+  tls:
+    # true にすると HTTPS で待ち受け（cert_file/key_file が空なら DATA_DIR\certs\selfsigned.crt/.key を自動生成）
+    enabled: false
+    # 任意の SSL 証明書に差し替える場合は両方指定（相対パスは DATA_DIR 基準）
+    cert_file: ""
+    key_file: ""
 
 auth:
-  # none      : 既定（ローカル / LAN 内 IP アクセス向け・Cloudflare Access 認証無効）
+  # none      : 既定（ローカル / LAN 内向け。Web 画面から DB 保存のパスワードロックを ON/OFF 可能）
+  # basic     : config.yaml で Basic 認証を固定する場合
   # cf_access : 外部公開時に Cloudflare Access JWT 検証を有効化する場合に指定
   mode: none
+  # auth.mode: basic の場合に使用（ハッシュは `otokuman.exe passwd --hash --password "..."` で生成）
+  basic_username: "otokuman"
+  basic_password_hash: ""
   # 以下は mode: cf_access にした場合のみ設定してください
   team_domain: ""
   audience: ""

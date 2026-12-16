@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.4 (2026-12-17)
+
+- **セキュリティ強化（SSL/HTTPS 対応＋アプリ組み込み Basic 認証パスワードロック）**:
+  - **SSL/HTTPS 対応 (`internal/tlsutil`)**: `config.yaml` の `server.tls.enabled: true`（または Web 設定画面の「セキュリティ設定」カード）で HTTPS を有効化可能。`cert_file` / `key_file` を未指定の場合は `DATA_DIR/certs/selfsigned.crt`・`selfsigned.key`（ECDSA P-256、10 年有効、`localhost` / ホスト名 / `127.0.0.1` / LAN IPv4 SAN 付き）を自動生成して利用し、任意の証明書・秘密鍵へいつでも差し替え可能
+  - **アプリ組み込みパスワードロック（Basic 認証）(`internal/auth`, `internal/security`, DB マイグレーション `0003_auth_basic.sql`)**: Web 設定画面からユーザー名・パスワード（PBKDF2-HMAC-SHA256・ランダムソルト・定数時間比較・連続 5 回失敗で 30 秒 IP ロックアウト）を登録して即時有効化／解除可能。`config.yaml` (`auth.mode: basic`) やパスワード忘れ救済 CLI (`otokuman.exe passwd --disable` / `--password` / `--hash`) にも対応
+  - `updater.exe`・`otokuman-tray.exe`・`otokuman-ctl.ps1`・`otokuman check`・CSRF Origin 検証すべてを HTTPS（自己署名証明書含む）および Basic 認証に完全対応
+
 ## v0.1.3 (2026-12-17)
 
 - **OCR 文字起こしの日本語専用化・中国語簡体字の混入防止（三層対策）**:

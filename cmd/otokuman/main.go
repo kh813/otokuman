@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,6 +29,8 @@ import (
 	"otokuman/internal/ocr"
 	"otokuman/internal/paths"
 	"otokuman/internal/repo"
+	"otokuman/internal/security"
+	"otokuman/internal/tlsutil"
 	"otokuman/internal/updater"
 	"otokuman/internal/version"
 	"otokuman/internal/web"
@@ -107,6 +110,8 @@ func run(args []string) int {
 		return runSelfTest(subArgs)
 	case "update", "upgrade":
 		return runUpdate(subArgs)
+	case "passwd":
+		return runPasswd(subArgs)
 	case "install":
 		return runServiceControl("install", subArgs)
 	case "uninstall":
@@ -280,26 +285,32 @@ func (p *webappProgram) runServer(ctx context.Context) error {
 		return err
 	}
 
-	// Auth verifier & Update manager
+	// Auth verifier, Basic password lock, Security service, & Update manager
 	verifier := auth.NewVerifier(cfg.Auth, auth.WithClock(clk))
+	basicLock := auth.NewBasicLockManager(cfg.Auth, database, clk)
+	securitySvc := security.NewService(layout, cfg, basicLock, logger)
 	var apiServer *api.Server
 	updateMgr := updater.NewManager(layout, cfg, nil, backupMgr, nil, clk, logger)
 
 	apiServer = api.NewServer(cfg, repository, verifier, logger,
+		api.WithBasicLock(basicLock),
 		api.WithOllamaChecker(mediaSvc),
 		api.WithMediaHandler(mediaSvc),
 		api.WithNotifyHandler(notifySvc),
 		api.WithUpdateHandler(updateMgr),
+		api.WithSecurityHandler(securitySvc),
 		api.WithStaticHandler(staticHandler),
 	)
 
 	// Re-create updateMgr wired with apiServer as MaintenanceSetter
 	updateMgr = updater.NewManager(layout, cfg, nil, backupMgr, apiServer, clk, logger)
 	apiServer = api.NewServer(cfg, repository, verifier, logger,
+		api.WithBasicLock(basicLock),
 		api.WithOllamaChecker(mediaSvc),
 		api.WithMediaHandler(mediaSvc),
 		api.WithNotifyHandler(notifySvc),
 		api.WithUpdateHandler(updateMgr),
+		api.WithSecurityHandler(securitySvc),
 		api.WithStaticHandler(staticHandler),
 	)
 	updateMgr.StartPeriodicCheck(ctx)
@@ -324,24 +335,39 @@ func (p *webappProgram) runServer(ctx context.Context) error {
 		}()
 	}
 
-	// 7. Listen on configured address (default 0.0.0.0:8080 for local & LAN IP access)
+	// 7. Prepare optional TLS (auto self-signed cert or custom cert/key) and listen
+	tlsCfg, certInfo, err := tlsutil.EnsureOrLoad(layout, cfg.Server.TLS)
+	if err != nil {
+		return fmt.Errorf("SSL/TLS の初期化に失敗しました: %w", err)
+	}
+
 	ln, err := net.Listen("tcp", cfg.Server.Listen)
 	if err != nil {
 		return fmt.Errorf("待ち受けポート (%s) を開けませんでした: %w", cfg.Server.Listen, err)
+	}
+	if tlsCfg != nil {
+		ln = tls.NewListener(ln, tlsCfg)
 	}
 
 	httpSrv := &http.Server{
 		Handler:           apiServer,
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		TLSConfig:         tlsCfg,
 	}
 
-	localURL, lanURLs := buildDisplayURLs(cfg.Server.Listen)
+	scheme := "http"
+	if tlsCfg != nil {
+		scheme = "https"
+	}
+	localURL, lanURLs := buildDisplayURLs(cfg.Server.Listen, scheme)
 	logger.Info("server", "otokuman サーバを起動しました", map[string]any{
 		"listen":     cfg.Server.Listen,
 		"local_url":  localURL,
 		"lan_urls":   lanURLs,
 		"public_url": cfg.Server.PublicURL,
+		"tls_mode":   certInfo.Mode,
+		"basic_lock": basicLock.IsEnabled(),
 		"version":    version.Version,
 		"auth_mode":  cfg.Auth.Mode,
 		"data_dir":   layout.DataDir,
@@ -350,6 +376,12 @@ func (p *webappProgram) runServer(ctx context.Context) error {
 	fmt.Printf("  ローカル URL: %s\n", localURL)
 	for _, u := range lanURLs {
 		fmt.Printf("  LAN URL:      %s\n", u)
+	}
+	if tlsCfg != nil {
+		fmt.Printf("  SSL/TLS:      有効 (%s: %s)\n", certInfo.Mode, certInfo.CertFile)
+	}
+	if basicLock.IsEnabled() {
+		fmt.Printf("  パスワード:   ロック有効 (Basic 認証 / user=%s)\n", basicLock.Status().Username)
 	}
 	if cfg.Server.PublicURL != "" && cfg.Server.PublicURL != "https://vouchers.example.com" {
 		fmt.Printf("  公開 URL:     %s\n", cfg.Server.PublicURL)
@@ -539,13 +571,91 @@ func runServiceControl(action string, args []string) int {
 	return 0
 }
 
-func buildDisplayURLs(listen string) (localURL string, lanURLs []string) {
+func runPasswd(args []string) int {
+	fs := flag.NewFlagSet("passwd", flag.ContinueOnError)
+	user := fs.String("user", "otokuman", "Basic 認証のユーザー名")
+	password := fs.String("password", "", "設定するパスワード（6文字以上）")
+	disable := fs.Bool("disable", false, "DB 保存されているパスワードロックを強制解除する（パスワード忘れ時の復旧用）")
+	hashOnly := fs.Bool("hash", false, "config.yaml の auth.basic_password_hash に貼るハッシュ値を出力するのみ")
+	if code := parseFlagsStrict(fs, args); code >= 0 {
+		return code
+	}
+
+	if *hashOnly {
+		if *password == "" {
+			fmt.Fprintln(os.Stderr, "【エラー】--hash を使う場合は --password を指定してください。")
+			return 2
+		}
+		h, err := auth.HashPassword(*password)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "【エラー】%v\n", err)
+			return 1
+		}
+		fmt.Println(h)
+		return 0
+	}
+
+	layout, err := paths.Resolve()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "パス解決エラー: %v\n", err)
+		return 1
+	}
+	if err := layout.EnsureDataDirs(); err != nil {
+		fmt.Fprintf(os.Stderr, "ディレクトリ初期化エラー: %v\n", err)
+		return 1
+	}
+	cfg, _, err := config.LoadOrInit(layout.ConfigFile())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "設定読み込みエラー: %v\n", err)
+		return 1
+	}
+	database, err := db.Open(layout.DBFile())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "DB オープンエラー: %v\n", err)
+		return 1
+	}
+	defer database.Close()
+
+	clk := clock.NewReal()
+	ctx := context.Background()
+	if _, _, err := database.Migrate(ctx, layout.BackupsDir(), clk); err != nil {
+		fmt.Fprintf(os.Stderr, "DB マイグレーションエラー: %v\n", err)
+		return 1
+	}
+
+	mgr := auth.NewBasicLockManager(cfg.Auth, database, clk)
+	if *disable {
+		if _, err := mgr.Disable(ctx, "", true); err != nil {
+			fmt.Fprintf(os.Stderr, "パスワードロック解除エラー: %v\n", err)
+			return 1
+		}
+		fmt.Println("パスワードロック (Basic 認証) を解除しました。反映のためサービスを再起動してください。")
+		return 0
+	}
+
+	if *password == "" {
+		fmt.Fprintln(os.Stderr, "【エラー】--password <パスワード> または --disable を指定してください。")
+		return 2
+	}
+	st, err := mgr.SetPassword(ctx, *user, *password)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "パスワード設定エラー: %v\n", err)
+		return 1
+	}
+	fmt.Printf("パスワードロック (Basic 認証) を設定しました (user=%s)。反映のためサービスを再起動してください。\n", st.Username)
+	return 0
+}
+
+func buildDisplayURLs(listen, scheme string) (localURL string, lanURLs []string) {
+	if scheme == "" {
+		scheme = "http"
+	}
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
-		return "http://" + listen + "/", nil
+		return scheme + "://" + listen + "/", nil
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
-		localURL = "http://127.0.0.1:" + port + "/"
+		localURL = scheme + "://127.0.0.1:" + port + "/"
 		if addrs, err := net.InterfaceAddrs(); err == nil {
 			for _, a := range addrs {
 				ipNet, ok := a.(*net.IPNet)
@@ -556,12 +666,12 @@ func buildDisplayURLs(listen string) (localURL string, lanURLs []string) {
 				if ip4 == nil || (!ip4.IsPrivate() && !ip4.IsLinkLocalUnicast()) {
 					continue
 				}
-				lanURLs = append(lanURLs, fmt.Sprintf("http://%s:%s/", ip4.String(), port))
+				lanURLs = append(lanURLs, fmt.Sprintf("%s://%s:%s/", scheme, ip4.String(), port))
 			}
 		}
 		return localURL, lanURLs
 	}
-	return "http://" + net.JoinHostPort(host, port) + "/", nil
+	return scheme + "://" + net.JoinHostPort(host, port) + "/", nil
 }
 
 func printUsage() {
@@ -572,8 +682,9 @@ func printUsage() {
 	fmt.Println("")
 	fmt.Println("コマンド:")
 	fmt.Println("  serve       Web サーバを起動する（既定。--dev-no-auth で開発時認証無効化）")
-	fmt.Println("  check       設定・DB 整合性・Ollama 疎通・ディレクトリ権限を検査する")
+	fmt.Println("  check       設定・DB 整合性・SSL 証明書・Ollama 疎通・ディレクトリ権限を検査する")
 	fmt.Println("  backup      DB と画像のバックアップを即時実行する")
+	fmt.Println("  passwd      Basic 認証パスワードロックを設定・解除する（--user/--password/--disable/--hash）")
 	fmt.Println("  update      最新版の確認と適用（--check で確認のみ、別名: upgrade）")
 	fmt.Println("  selftest    更新前の自己診断を実行する")
 	fmt.Println("  install     Windows サービスを登録する（--user で低権限アカウント指定可）")

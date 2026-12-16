@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 
+	"otokuman/internal/auth"
 	"otokuman/internal/clock"
 	"otokuman/internal/config"
 	"otokuman/internal/db"
 	"otokuman/internal/ocr"
 	"otokuman/internal/paths"
 	"otokuman/internal/repo"
+	"otokuman/internal/tlsutil"
 )
 
 type Item struct {
@@ -77,6 +79,30 @@ func Run(ctx context.Context, layout paths.Layout, cfg *config.Config, clk clock
 			} else {
 				add("残高整合性検算", "OK", fmt.Sprintf("全 %d 件の残高が一致しました", checked))
 			}
+
+			// Basic password lock status
+			bl := auth.NewBasicLockManager(cfg.Auth, database, clk).Status()
+			if bl.Enabled {
+				add("パスワードロック", "OK", fmt.Sprintf("有効 (Basic 認証 / user=%s / source=%s)", bl.Username, bl.Source))
+			} else {
+				add("パスワードロック", "OK", "無効（設定画面または otokuman passwd で有効化できます）")
+			}
+		}
+	}
+
+	// 3b. SSL/TLS certificate check
+	if !cfg.Server.TLS.Enabled {
+		add("SSL/TLS", "OK", "無効（HTTP モード / 設定画面または config.yaml の server.tls.enabled で有効化可）")
+	} else {
+		info, err := tlsutil.Inspect(layout, cfg.Server.TLS)
+		if err != nil {
+			add("SSL/TLS 証明書", "NG", err.Error())
+		} else if info.IsSelfSigned && !info.Exists {
+			add("SSL/TLS 証明書", "OK", fmt.Sprintf("自己署名証明書を起動時に自動生成します (%s)", info.CertFile))
+		} else if !info.IsSelfSigned && !info.Exists {
+			add("SSL/TLS 証明書", "NG", fmt.Sprintf("カスタム証明書が見つかりません (%s / %s)", info.CertFile, info.KeyFile))
+		} else {
+			add("SSL/TLS 証明書", "OK", fmt.Sprintf("有効 (%s / %s / 期限 %s)", info.Mode, info.CertFile, info.NotAfter))
 		}
 	}
 

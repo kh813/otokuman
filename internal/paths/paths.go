@@ -90,13 +90,20 @@ func defaultDataDir() (string, error) {
 	return filepath.Join(home, ".local", "share", AppName), nil
 }
 
-func (l Layout) ConfigFile() string      { return filepath.Join(l.DataDir, "config.yaml") }
-func (l Layout) DBFile() string          { return filepath.Join(l.DataDir, "app_data.db") }
-func (l Layout) UploadsDir() string      { return filepath.Join(l.DataDir, "uploads") }
-func (l Layout) ImagesDir() string       { return filepath.Join(l.DataDir, "uploads", "images") }
-func (l Layout) TmpDir() string          { return filepath.Join(l.DataDir, "uploads", "tmp") }
-func (l Layout) BackupsDir() string      { return filepath.Join(l.DataDir, "backups") }
-func (l Layout) LogsDir() string         { return filepath.Join(l.DataDir, "logs") }
+func (l Layout) ConfigFile() string { return filepath.Join(l.DataDir, "config.yaml") }
+func (l Layout) DBFile() string     { return filepath.Join(l.DataDir, "app_data.db") }
+func (l Layout) UploadsDir() string { return filepath.Join(l.DataDir, "uploads") }
+func (l Layout) ImagesDir() string  { return filepath.Join(l.DataDir, "uploads", "images") }
+func (l Layout) TmpDir() string     { return filepath.Join(l.DataDir, "uploads", "tmp") }
+func (l Layout) BackupsDir() string { return filepath.Join(l.DataDir, "backups") }
+func (l Layout) LogsDir() string    { return filepath.Join(l.DataDir, "logs") }
+func (l Layout) CertsDir() string   { return filepath.Join(l.DataDir, "certs") }
+func (l Layout) SelfSignedCertFile() string {
+	return filepath.Join(l.CertsDir(), "selfsigned.crt")
+}
+func (l Layout) SelfSignedKeyFile() string {
+	return filepath.Join(l.CertsDir(), "selfsigned.key")
+}
 func (l Layout) UpdateDir() string       { return filepath.Join(l.DataDir, "update") }
 func (l Layout) UpdateStateFile() string { return filepath.Join(l.DataDir, "update_state.json") }
 func (l Layout) WebappBinary() string {
@@ -127,6 +134,7 @@ func (l Layout) EnsureDataDirs() error {
 		l.TmpDir(),
 		l.BackupsDir(),
 		l.LogsDir(),
+		l.CertsDir(),
 		l.UpdateDir(),
 	}
 	for _, d := range dirs {

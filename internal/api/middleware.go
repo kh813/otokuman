@@ -28,12 +28,41 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 
 func (s *Server) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// /healthz and /readyz are available locally without JWT (spec section 10).
+		// /healthz and /readyz are available locally without authentication (spec section 10).
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.verifier.Mode() == "none" {
+
+		// 1. Built-in HTTP Basic password lock (active via DB or config.yaml auth.mode=basic)
+		if s.basicLock != nil && s.basicLock.IsEnabled() {
+			ok, rateLimited := s.basicLock.CheckRequest(r)
+			if rateLimited {
+				if s.logger != nil {
+					s.logger.Warn("auth", "Basic 認証の連続失敗により一時ロック中です", map[string]any{
+						"path":   r.URL.Path,
+						"method": r.Method,
+					})
+				}
+				w.Header().Set("Retry-After", "30")
+				writeError(w, http.StatusTooManyRequests, "パスワード入力の失敗が規定回数を超えました。30秒後にもう一度お試しください。")
+				return
+			}
+			if !ok {
+				if s.logger != nil {
+					s.logger.Warn("auth", "Basic 認証に失敗しました", map[string]any{
+						"path":   r.URL.Path,
+						"method": r.Method,
+					})
+				}
+				w.Header().Set("WWW-Authenticate", `Basic realm="otokuman", charset="UTF-8"`)
+				writeError(w, http.StatusUnauthorized, "パスワードロックが有効です。ユーザー名とパスワードを入力してください。")
+				return
+			}
+		}
+
+		// 2. Optional Cloudflare Access JWT verification
+		if s.verifier == nil || s.verifier.Mode() != "cf_access" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -102,13 +131,16 @@ func (s *Server) buildAllowedOrigins() map[string]struct{} {
 		}
 	}
 	if host, port, err := net.SplitHostPort(s.cfg.Server.Listen); err == nil {
-		if host == "" || host == "0.0.0.0" || host == "::" {
-			allowed["http://127.0.0.1:"+port] = struct{}{}
-			allowed["http://localhost:"+port] = struct{}{}
-		} else {
-			allowed["http://"+net.JoinHostPort(host, port)] = struct{}{}
-			if host == "127.0.0.1" {
-				allowed["http://localhost:"+port] = struct{}{}
+		schemes := []string{"http", "https"}
+		for _, sch := range schemes {
+			if host == "" || host == "0.0.0.0" || host == "::" {
+				allowed[sch+"://127.0.0.1:"+port] = struct{}{}
+				allowed[sch+"://localhost:"+port] = struct{}{}
+			} else {
+				allowed[sch+"://"+net.JoinHostPort(host, port)] = struct{}{}
+				if host == "127.0.0.1" {
+					allowed[sch+"://localhost:"+port] = struct{}{}
+				}
 			}
 		}
 	}
@@ -120,8 +152,8 @@ func (s *Server) isAllowedOrigin(origin string, r *http.Request) bool {
 	if _, ok := s.allowedOrigins[origin]; ok {
 		return true
 	}
-	// When auth.mode == none (local/LAN mode), allow exact same-origin requests via loopback or private LAN IP.
-	if s.cfg.Auth.Mode == "none" && r.Host != "" {
+	// In local/LAN modes (none or built-in basic), allow exact same-origin requests via loopback or private LAN IP (HTTP & HTTPS).
+	if (s.cfg.Auth.Mode == "none" || s.cfg.Auth.Mode == "basic") && r.Host != "" {
 		if origin == "http://"+r.Host || origin == "https://"+r.Host {
 			h := r.Host
 			if hostOnly, _, err := net.SplitHostPort(h); err == nil {

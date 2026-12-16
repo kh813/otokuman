@@ -52,18 +52,29 @@ type UpdateHandler interface {
 	HandleApply(w http.ResponseWriter, r *http.Request)
 }
 
+// SecurityHandler handles SSL/TLS certificate settings and built-in Basic password lock endpoints.
+type SecurityHandler interface {
+	HandleStatus(w http.ResponseWriter, r *http.Request)
+	HandleSetPassword(w http.ResponseWriter, r *http.Request)
+	HandleDisablePassword(w http.ResponseWriter, r *http.Request)
+	HandleUpdateTLS(w http.ResponseWriter, r *http.Request)
+	HandleRegenerateSelfSigned(w http.ResponseWriter, r *http.Request)
+}
+
 type Server struct {
 	cfg            *config.Config
 	repo           *repo.Repository
 	verifier       *auth.Verifier
+	basicLock      *auth.BasicLockManager
 	logger         *logging.Logger
 	allowedOrigins map[string]struct{}
 
-	ollamaChecker OllamaHealthChecker
-	mediaHandler  MediaHandler
-	notifyHandler NotifyHandler
-	updateHandler UpdateHandler
-	staticHandler http.Handler
+	ollamaChecker   OllamaHealthChecker
+	mediaHandler    MediaHandler
+	notifyHandler   NotifyHandler
+	updateHandler   UpdateHandler
+	securityHandler SecurityHandler
+	staticHandler   http.Handler
 
 	maintenance atomic.Bool
 	mux         *http.ServeMux
@@ -90,6 +101,14 @@ func WithUpdateHandler(h UpdateHandler) ServerOption {
 
 func WithStaticHandler(h http.Handler) ServerOption {
 	return func(s *Server) { s.staticHandler = h }
+}
+
+func WithBasicLock(m *auth.BasicLockManager) ServerOption {
+	return func(s *Server) { s.basicLock = m }
+}
+
+func WithSecurityHandler(h SecurityHandler) ServerOption {
+	return func(s *Server) { s.securityHandler = h }
 }
 
 func NewServer(cfg *config.Config, r *repo.Repository, verifier *auth.Verifier, logger *logging.Logger, opts ...ServerOption) *Server {
@@ -174,6 +193,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/update/check", s.wrapUpdate(func(h UpdateHandler, w http.ResponseWriter, r *http.Request) { h.HandleCheck(w, r) }))
 	s.mux.HandleFunc("POST /api/update/apply", s.wrapUpdate(func(h UpdateHandler, w http.ResponseWriter, r *http.Request) { h.HandleApply(w, r) }))
 
+	// Security settings (SSL/TLS + built-in Basic password lock)
+	s.mux.HandleFunc("GET /api/security/status", s.wrapSecurity(func(h SecurityHandler, w http.ResponseWriter, r *http.Request) { h.HandleStatus(w, r) }))
+	s.mux.HandleFunc("PUT /api/security/password", s.wrapSecurity(func(h SecurityHandler, w http.ResponseWriter, r *http.Request) { h.HandleSetPassword(w, r) }))
+	s.mux.HandleFunc("DELETE /api/security/password", s.wrapSecurity(func(h SecurityHandler, w http.ResponseWriter, r *http.Request) { h.HandleDisablePassword(w, r) }))
+	s.mux.HandleFunc("PUT /api/security/tls", s.wrapSecurity(func(h SecurityHandler, w http.ResponseWriter, r *http.Request) { h.HandleUpdateTLS(w, r) }))
+	s.mux.HandleFunc("POST /api/security/tls/regenerate", s.wrapSecurity(func(h SecurityHandler, w http.ResponseWriter, r *http.Request) { h.HandleRegenerateSelfSigned(w, r) }))
+
 	// Static/PWA UI (Phase 6) — explicitly block any accidental /uploads/ static path
 	s.mux.HandleFunc("/uploads/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "リソースが見つかりません。")
@@ -210,6 +236,16 @@ func (s *Server) wrapUpdate(fn func(UpdateHandler, http.ResponseWriter, *http.Re
 			return
 		}
 		fn(s.updateHandler, w, r)
+	}
+}
+
+func (s *Server) wrapSecurity(fn func(SecurityHandler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.securityHandler == nil {
+			writeError(w, http.StatusNotImplemented, "セキュリティ設定機能は現在利用できません。")
+			return
+		}
+		fn(s.securityHandler, w, r)
 	}
 }
 

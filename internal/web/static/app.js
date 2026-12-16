@@ -1106,6 +1106,11 @@
       ocrModels = await apiFetch('/api/ocr/models');
     } catch (_) {}
 
+    let secStatus = { basic_lock: { enabled: false, username: 'otokuman', source: '', locked_by_config: false }, tls: { enabled: false, mode: 'disabled', is_self_signed: true, cert_file: '', key_file: '', not_after: '', exists: false }, tls_error: '', tls_cert_cfg: '', tls_key_cfg: '' };
+    try {
+      secStatus = await apiFetch('/api/security/status');
+    } catch (_) {}
+
     const up = state.updateStatus;
     const activeProvider = ocrModels.provider || 'ollama';
     const installedNames = new Set((ocrModels.installed_models || []).map((m) => m.name));
@@ -1201,6 +1206,79 @@
           </div>
           `;
         }).join('')}
+      </div>
+
+      <div class="card">
+        <h2 style="margin-top:0;">セキュリティ設定（SSL / パスワードロック）</h2>
+
+        <div style="margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--border);">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+            <strong>パスワードロック（アプリ組み込み Basic 認証）</strong>
+            ${secStatus.basic_lock && secStatus.basic_lock.enabled
+              ? '<span class="badge badge-available">ロック有効</span>'
+              : '<span class="badge badge-closed">無効</span>'}
+          </div>
+          <p style="font-size:0.84rem;color:var(--muted);margin-top:0;">
+            有効にすると、Web 画面へのアクセス時にブラウザのユーザー名・パスワード入力ダイアログ（Basic 認証）を要求します。パスワードは PBKDF2-SHA256 でハッシュ化して DB に保存され、即時反映されます。
+          </p>
+          ${secStatus.basic_lock && secStatus.basic_lock.locked_by_config
+            ? '<div style="font-size:0.84rem;color:var(--muted);">※ <code>config.yaml</code> の <code>auth.basic_password_hash</code> で固定されているため、変更は <code>config.yaml</code> から行ってください。</div>'
+            : `
+            <form id="sec-passwd-form" style="display:grid;gap:8px;max-width:460px;">
+              <div class="form-row">
+                <input id="sec-basic-user" value="${esc(secStatus.basic_lock ? secStatus.basic_lock.username : 'otokuman')}" placeholder="ユーザー名 (既定: otokuman)" autocomplete="username" required>
+              </div>
+              <div class="form-row">
+                <input id="sec-basic-pass" type="password" placeholder="新しいパスワード（6文字以上）" autocomplete="new-password" minlength="6" required>
+                <input id="sec-basic-pass2" type="password" placeholder="パスワード確認" autocomplete="new-password" minlength="6" required>
+              </div>
+              <div class="btn-group">
+                <button type="submit" id="btn-sec-pass-save" class="btn btn-sm btn-primary">${secStatus.basic_lock && secStatus.basic_lock.enabled ? 'パスワードを変更' : 'パスワードロックを有効化'}</button>
+              </div>
+            </form>
+            ${secStatus.basic_lock && secStatus.basic_lock.enabled ? `
+            <form id="sec-passwd-disable-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;max-width:460px;">
+              <input id="sec-basic-cur-pass" type="password" placeholder="現在のパスワードを入力してロック解除" autocomplete="current-password" style="flex:1 1 220px;" required>
+              <button type="submit" id="btn-sec-pass-disable" class="btn btn-sm btn-secondary">パスワードロックを解除</button>
+            </form>
+            <div style="font-size:0.78rem;color:var(--muted);margin-top:4px;">※ パスワードを忘れた場合は管理者が <code>otokuman.exe passwd --disable</code> で解除できます。</div>
+            ` : ''}
+          `}
+        </div>
+
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+            <strong>SSL / HTTPS 設定</strong>
+            ${secStatus.tls && secStatus.tls.enabled
+              ? (secStatus.tls.is_self_signed
+                  ? '<span class="badge badge-available">HTTPS 有効（自己署名証明書）</span>'
+                  : '<span class="badge badge-available">HTTPS 有効（カスタム証明書）</span>')
+              : '<span class="badge badge-closed">HTTP（無効）</span>'}
+          </div>
+          <p style="font-size:0.84rem;color:var(--muted);margin-top:0;">
+            SSL を有効にすると HTTPS で通信を暗号化します。証明書パスを空欄のまま有効化すると、<code>C:\\ProgramData\\otokuman\\certs\\selfsigned.crt</code> を自動生成して利用します。任意の証明書・秘密鍵ファイルを指定して差し替えることも可能です。
+          </p>
+          ${secStatus.tls && secStatus.tls.exists ? `
+            <div style="font-size:0.8rem;color:var(--muted);font-family:monospace;margin-bottom:10px;">
+              証明書: ${esc(secStatus.tls.cert_file)}<br>
+              ${secStatus.tls.not_after ? '有効期限: ' + esc(secStatus.tls.not_after.slice(0, 10)) + ' (UTC)' : ''}
+            </div>
+          ` : ''}
+          ${secStatus.tls_error ? `<div class="banner banner-danger" style="margin-bottom:8px;">${esc(secStatus.tls_error)}</div>` : ''}
+          <form id="sec-tls-form" style="display:grid;gap:8px;max-width:560px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="sec-tls-enabled" ${secStatus.tls && secStatus.tls.enabled ? 'checked' : ''} style="width:auto;">
+              <span>SSL (HTTPS) を有効にする（反映にはサービス再起動が必要）</span>
+            </label>
+            <input id="sec-tls-cert" value="${esc(secStatus.tls_cert_cfg || '')}" placeholder="任意: カスタム証明書ファイルパス (空欄なら自己署名証明書を自動生成)">
+            <input id="sec-tls-key" value="${esc(secStatus.tls_key_cfg || '')}" placeholder="任意: カスタム秘密鍵ファイルパス (空欄なら自己署名証明書を自動生成)">
+            <div class="btn-group">
+              <button type="submit" id="btn-sec-tls-save" class="btn btn-sm btn-primary">SSL 設定を保存</button>
+              <button type="button" id="btn-sec-tls-regen" class="btn btn-sm btn-secondary">自己署名証明書を再生成</button>
+            </div>
+          </form>
+          <div id="sec-tls-feedback" style="font-size:0.84rem;color:var(--primary);margin-top:8px;"></div>
+        </div>
       </div>
 
       <div class="card">
@@ -1366,6 +1444,99 @@
         } catch (err) { alert(err.message); btn.disabled = false; }
       });
     });
+
+    const secPassForm = document.getElementById('sec-passwd-form');
+    if (secPassForm) {
+      secPassForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const u = document.getElementById('sec-basic-user').value.trim();
+        const p1 = document.getElementById('sec-basic-pass').value;
+        const p2 = document.getElementById('sec-basic-pass2').value;
+        if (p1 !== p2) {
+          alert('確認用パスワードが一致しません。');
+          return;
+        }
+        const btn = document.getElementById('btn-sec-pass-save');
+        btn.disabled = true;
+        try {
+          const res = await apiFetch('/api/security/password', {
+            method: 'PUT',
+            body: JSON.stringify({ username: u, password: p1 })
+          });
+          showToast(res.message || 'パスワードロックを設定しました');
+          await renderSettingsView();
+        } catch (err) {
+          alert(err.message);
+          btn.disabled = false;
+        }
+      });
+    }
+
+    const secPassDisableForm = document.getElementById('sec-passwd-disable-form');
+    if (secPassDisableForm) {
+      secPassDisableForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const cur = document.getElementById('sec-basic-cur-pass').value;
+        if (!confirm('パスワードロック（Basic 認証）を解除してよろしいですか？')) return;
+        const btn = document.getElementById('btn-sec-pass-disable');
+        btn.disabled = true;
+        try {
+          const res = await apiFetch('/api/security/password', {
+            method: 'DELETE',
+            body: JSON.stringify({ current_password: cur })
+          });
+          showToast(res.message || 'パスワードロックを解除しました');
+          await renderSettingsView();
+        } catch (err) {
+          alert(err.message);
+          btn.disabled = false;
+        }
+      });
+    }
+
+    const secTlsForm = document.getElementById('sec-tls-form');
+    if (secTlsForm) {
+      secTlsForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const enabled = document.getElementById('sec-tls-enabled').checked;
+        const certFile = document.getElementById('sec-tls-cert').value.trim();
+        const keyFile = document.getElementById('sec-tls-key').value.trim();
+        const btn = document.getElementById('btn-sec-tls-save');
+        const fb = document.getElementById('sec-tls-feedback');
+        btn.disabled = true;
+        try {
+          const res = await apiFetch('/api/security/tls', {
+            method: 'PUT',
+            body: JSON.stringify({ enabled, cert_file: certFile, key_file: keyFile })
+          });
+          const msg = res.message || 'SSL 設定を保存しました。サービスを再起動してください。';
+          showToast(msg);
+          await renderSettingsView();
+          const newFb = document.getElementById('sec-tls-feedback');
+          if (newFb) newFb.textContent = msg;
+        } catch (err) {
+          if (fb) fb.textContent = '保存エラー: ' + err.message;
+          alert(err.message);
+          btn.disabled = false;
+        }
+      });
+    }
+
+    const btnTlsRegen = document.getElementById('btn-sec-tls-regen');
+    if (btnTlsRegen) {
+      btnTlsRegen.addEventListener('click', async () => {
+        if (!confirm('自己署名 SSL 証明書を再生成しますか？（反映にはサービス再起動が必要です）')) return;
+        btnTlsRegen.disabled = true;
+        try {
+          const res = await apiFetch('/api/security/tls/regenerate', { method: 'POST', body: '{}' });
+          showToast(res.message || '自己署名証明書を再生成しました');
+          await renderSettingsView();
+        } catch (err) {
+          alert(err.message);
+          btnTlsRegen.disabled = false;
+        }
+      });
+    }
 
     document.getElementById('cat-add-form').addEventListener('submit', async (e) => {
       e.preventDefault();

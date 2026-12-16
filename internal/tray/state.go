@@ -2,6 +2,7 @@ package tray
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -56,6 +57,9 @@ type partialConfig struct {
 	Server struct {
 		Listen    string `yaml:"listen"`
 		PublicURL string `yaml:"public_url"`
+		TLS       struct {
+			Enabled bool `yaml:"enabled"`
+		} `yaml:"tls"`
 	} `yaml:"server"`
 }
 
@@ -73,9 +77,10 @@ type readyzResponse struct {
 }
 
 // ResolveLocalEndpoint reads config.yaml if present and returns the local loopback port
-// and browser URL to open. Never fails even if config.yaml is missing or unreadable.
+// and browser URL (http or https) to open. Never fails even if config.yaml is missing or unreadable.
 func ResolveLocalEndpoint(cfgPath string) (port string, webURL string) {
 	port = "8080"
+	scheme := "http"
 	if cfgPath != "" {
 		if raw, err := os.ReadFile(cfgPath); err == nil {
 			var pc partialConfig
@@ -83,10 +88,13 @@ func ResolveLocalEndpoint(cfgPath string) (port string, webURL string) {
 				if p := extractPort(pc.Server.Listen); p != "" {
 					port = p
 				}
+				if pc.Server.TLS.Enabled {
+					scheme = "https"
+				}
 			}
 		}
 	}
-	return port, fmt.Sprintf("http://127.0.0.1:%s", port)
+	return port, fmt.Sprintf("%s://127.0.0.1:%s", scheme, port)
 }
 
 func extractPort(listen string) string {
@@ -114,6 +122,12 @@ func PollStatus(ctx context.Context, client *http.Client, cfgPath string) Runtim
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Second}
+		if strings.HasPrefix(webURL, "https://") {
+			// Loopback-only status poll: allow auto-generated self-signed certs on 127.0.0.1.
+			client.Transport = &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			}
+		}
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
