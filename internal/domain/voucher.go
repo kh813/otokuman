@@ -70,7 +70,7 @@ func (s Status) LabelJP(closeReason *string) string {
 		if closeReason != nil && *closeReason == string(CloseAbandoned) {
 			return "放棄"
 		}
-		return "使用済み"
+		return "利用完了"
 	case StatusUpcoming:
 		return "利用開始前"
 	case StatusExpired:
@@ -162,7 +162,7 @@ var (
 	ErrInvalidCancel     = errors.New("取り消し対象は利用履歴のみです")
 	ErrOverflow          = errors.New("数値が許容範囲を超えています")
 	ErrValidation        = errors.New("入力値が不正です")
-	ErrVoucherClosed     = errors.New("この券はすでに利用終了しています")
+	ErrVoucherClosed     = errors.New("この券はすでに利用完了しています")
 	ErrVoucherDeleted    = errors.New("この券は削除されています")
 )
 

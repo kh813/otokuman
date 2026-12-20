@@ -77,13 +77,31 @@ func TestSplitUsageCancelAdjustCloseAndIntegrity(t *testing.T) {
 		t.Fatalf("expected ErrInsufficientFunds, got %v", err)
 	}
 
-	// Step 3: use remaining 2000 -> status becomes closed (使用済み)
-	_, v, err = r.RecordUsage(ctx, v.ID, RecordUsageInput{EntryType: domain.EntryUse, Amount: 2000})
+	// Step 3: use remaining 2000 with explicit usage date -> status becomes closed (利用完了)
+	u3, v, err := r.RecordUsage(ctx, v.ID, RecordUsageInput{EntryType: domain.EntryUse, Amount: 2000, UsedAt: "2026-12-12"})
 	if err != nil {
 		t.Fatalf("use 2000: %v", err)
 	}
-	if v.RemainingAmount != 0 || v.Status != domain.StatusClosed || v.StatusLabel != "使用済み" {
+	if u3.UsedAt != "2026-12-12" {
+		t.Fatalf("u3.UsedAt = %q, want 2026-12-12", u3.UsedAt)
+	}
+	if v.RemainingAmount != 0 || v.Status != domain.StatusClosed || v.StatusLabel != "利用完了" {
 		t.Fatalf("after 2000: rem=%d status=%s label=%s", v.RemainingAmount, v.Status, v.StatusLabel)
+	}
+
+	// Counts reflect completed voucher even when filtering by active
+	activeItems, counts, err := r.ListVouchersWithCounts(ctx, ListVouchersFilter{Status: "active"})
+	if err != nil {
+		t.Fatalf("ListVouchersWithCounts: %v", err)
+	}
+	if len(activeItems) != 0 || counts.Active != 0 || counts.Closed != 1 || counts.All != 1 {
+		t.Fatalf("unexpected counts after completion: active=%d counts=%+v", len(activeItems), counts)
+	}
+
+	// Invalid usage date must be rejected
+	_, _, err = r.RecordUsage(ctx, v.ID, RecordUsageInput{EntryType: domain.EntryUse, Amount: 1, UsedAt: "2026-02-30"})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("expected ErrValidation for invalid used_at, got %v", err)
 	}
 
 	logs, err := r.ListUsageLogs(ctx, &v.ID, 50)

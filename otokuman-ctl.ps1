@@ -62,7 +62,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = "v0.1.4"
+$ScriptVersion = "v0.1.5"
 $AppName = "otokuman"
 $WebappServiceName = "otokuman"
 $UpdaterServiceName = "otokuman-updater"

@@ -348,7 +348,7 @@ func (s *Server) handleListVouchers(w http.ResponseWriter, r *http.Request) {
 		filter.ExpiringWithin = &days
 	}
 
-	items, err := s.repo.ListVouchers(r.Context(), filter)
+	items, counts, err := s.repo.ListVouchersWithCounts(r.Context(), filter)
 	if err != nil {
 		writeRepoError(w, err)
 		return
@@ -356,7 +356,10 @@ func (s *Server) handleListVouchers(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []domain.Voucher{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"vouchers": items})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"vouchers":      items,
+		"status_counts": counts,
+	})
 }
 
 func (s *Server) handleCreateVoucher(w http.ResponseWriter, r *http.Request) {

@@ -24,7 +24,7 @@ func TestDeriveStatusPriorityAndExpiringBadge(t *testing.T) {
 			name:       "closed via remaining=0",
 			v:          Voucher{InitialAmount: 1000, RemainingAmount: 0, ExpiresAt: strPtr("2026-12-01")},
 			wantStatus: StatusClosed,
-			wantLabel:  "使用済み",
+			wantLabel:  "利用完了",
 		},
 		{
 			name: "closed via abandoned reason",

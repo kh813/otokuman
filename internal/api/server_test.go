@@ -252,6 +252,20 @@ func TestFullAPILifecycle(t *testing.T) {
 		t.Fatalf("reopen = %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Re-open, then use full amount with explicit usage date -> status becomes closed ("利用完了") and appears in status_counts
+	rec = doReq(srv, http.MethodPost, "/api/vouchers/1/usage", `{"entry_type":"use","amount":10000,"used_at":"2026-12-13","note":"全額利用"}`, tok, origin, true)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"status_label":"利用完了"`) || !strings.Contains(rec.Body.String(), `"used_at":"2026-12-13"`) {
+		t.Fatalf("full usage with date = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(srv, http.MethodGet, "/api/vouchers?status=active", "", tok, "", false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status_counts":{"active":0,"closed":1,"all":1}`) {
+		t.Fatalf("active list counts = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(srv, http.MethodGet, "/api/vouchers?status=closed", "", tok, "", false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status_label":"利用完了"`) {
+		t.Fatalf("closed list = %d %s", rec.Code, rec.Body.String())
+	}
+
 	// Category create & list
 	rec = doReq(srv, http.MethodPost, "/api/categories", `{"name":"エンタメ","sort_order":70}`, tok, origin, true)
 	if rec.Code != http.StatusCreated {

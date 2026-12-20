@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"otokuman/internal/clock"
 	"otokuman/internal/db"
@@ -355,7 +356,18 @@ func (r *Repository) SoftDeleteVoucher(ctx context.Context, id int64) error {
 	})
 }
 
+type VoucherStatusCounts struct {
+	Active int `json:"active"`
+	Closed int `json:"closed"`
+	All    int `json:"all"`
+}
+
 func (r *Repository) ListVouchers(ctx context.Context, f ListVouchersFilter) ([]domain.Voucher, error) {
+	items, _, err := r.ListVouchersWithCounts(ctx, f)
+	return items, err
+}
+
+func (r *Repository) ListVouchersWithCounts(ctx context.Context, f ListVouchersFilter) ([]domain.Voucher, VoucherStatusCounts, error) {
 	where := []string{"1=1"}
 	args := []any{}
 
@@ -398,7 +410,7 @@ func (r *Repository) ListVouchers(ctx context.Context, f ListVouchersFilter) ([]
 
 	rows, err := r.db.SQL().QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("券一覧の取得に失敗しました: %w", err)
+		return nil, VoucherStatusCounts{}, fmt.Errorf("券一覧の取得に失敗しました: %w", err)
 	}
 	defer rows.Close()
 
@@ -409,12 +421,23 @@ func (r *Repository) ListVouchers(ctx context.Context, f ListVouchersFilter) ([]
 	}
 
 	var out []domain.Voucher
+	var counts VoucherStatusCounts
 	for rows.Next() {
 		v, err := scanVoucher(rows)
 		if err != nil {
-			return nil, err
+			return nil, VoucherStatusCounts{}, err
 		}
 		domain.DeriveStatus(v, today, badgeDays)
+
+		if v.Status != domain.StatusDeleted {
+			counts.All++
+			switch v.Status {
+			case domain.StatusAvailable, domain.StatusPartiallyUsed, domain.StatusUpcoming:
+				counts.Active++
+			case domain.StatusClosed:
+				counts.Closed++
+			}
+		}
 
 		// Apply derived status filter
 		if f.Status != "" && f.Status != "all" {
@@ -439,7 +462,7 @@ func (r *Repository) ListVouchers(ctx context.Context, f ListVouchersFilter) ([]
 
 		out = append(out, *v)
 	}
-	return out, rows.Err()
+	return out, counts, rows.Err()
 }
 
 // --- Usage, Cancel, Adjust, Close, Reopen ---
@@ -481,6 +504,12 @@ func (r *Repository) RecordUsage(ctx context.Context, voucherID int64, in Record
 	usedAt := strings.TrimSpace(in.UsedAt)
 	if usedAt == "" {
 		usedAt = now
+	} else if len(usedAt) == 10 {
+		if _, err := clock.ParseDate(usedAt); err != nil {
+			return nil, nil, fmt.Errorf("%w: 利用日が不正です (%s)", domain.ErrValidation, usedAt)
+		}
+	} else if _, err := time.Parse(time.RFC3339, usedAt); err != nil {
+		return nil, nil, fmt.Errorf("%w: 利用日の形式が不正です (%s)", domain.ErrValidation, usedAt)
 	}
 	var notePtr *string
 	if note != "" {

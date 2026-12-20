@@ -31,6 +31,24 @@
     return Number(n || 0).toLocaleString('ja-JP');
   }
 
+  function todayDateStr() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function voucherBadgeHtml(v) {
+    if (v.status === 'closed') {
+      if (v.close_reason === 'abandoned') {
+        return `<span class="badge badge-abandoned">${esc(v.status_label || '放棄')}</span>`;
+      }
+      return `<span class="badge badge-done">✓ ${esc(v.status_label || '利用完了')}</span>`;
+    }
+    return `<span class="badge badge-${esc(v.status)}">${esc(v.status_label)}</span>`;
+  }
+
   function showToast(msg) {
     const el = document.getElementById('toast');
     if (!el) return;
@@ -278,16 +296,27 @@
 
     main.innerHTML = `
       <div class="card">
+        <div class="status-tabs" role="tablist" aria-label="ステータス切替">
+          <button type="button" class="status-tab ${state.filters.status === 'active' ? 'active' : ''}" data-status-tab="active" role="tab" aria-selected="${state.filters.status === 'active'}">
+            利用可能 <span class="tab-count" id="tab-count-active">-</span>
+          </button>
+          <button type="button" class="status-tab ${state.filters.status === 'closed' ? 'active' : ''}" data-status-tab="closed" role="tab" aria-selected="${state.filters.status === 'closed'}">
+            ✓ 利用完了 <span class="tab-count" id="tab-count-closed">-</span>
+          </button>
+          <button type="button" class="status-tab ${state.filters.status === 'all' ? 'active' : ''}" data-status-tab="all" role="tab" aria-selected="${state.filters.status === 'all'}">
+            すべて <span class="tab-count" id="tab-count-all">-</span>
+          </button>
+        </div>
         <div class="filter-bar">
           <input type="search" id="f-q" placeholder="発行元・券名・メモで検索..." value="${esc(state.filters.q)}">
           <select id="f-status">
             <option value="active" ${state.filters.status === 'active' ? 'selected' : ''}>利用可能・利用中</option>
+            <option value="closed" ${state.filters.status === 'closed' ? 'selected' : ''}>利用完了</option>
             <option value="all" ${state.filters.status === 'all' ? 'selected' : ''}>すべて</option>
-            <option value="available" ${state.filters.status === 'available' ? 'selected' : ''}>利用可能</option>
-            <option value="partially_used" ${state.filters.status === 'partially_used' ? 'selected' : ''}>一部利用中</option>
+            <option value="available" ${state.filters.status === 'available' ? 'selected' : ''}>利用可能のみ</option>
+            <option value="partially_used" ${state.filters.status === 'partially_used' ? 'selected' : ''}>一部利用中のみ</option>
             <option value="upcoming" ${state.filters.status === 'upcoming' ? 'selected' : ''}>利用開始前</option>
             <option value="expired" ${state.filters.status === 'expired' ? 'selected' : ''}>期限切れ</option>
-            <option value="closed" ${state.filters.status === 'closed' ? 'selected' : ''}>利用終了</option>
           </select>
           <select id="f-category">${catOpts}</select>
           <select id="f-expiring">
@@ -306,12 +335,21 @@
       </div>
     `;
 
+    const syncStatusTabs = () => {
+      document.querySelectorAll('[data-status-tab]').forEach((btn) => {
+        const isActive = btn.getAttribute('data-status-tab') === state.filters.status;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-selected', String(isActive));
+      });
+    };
+
     const reload = async () => {
       state.filters.q = document.getElementById('f-q').value;
       state.filters.status = document.getElementById('f-status').value;
       state.filters.category = document.getElementById('f-category').value;
       state.filters.expiring_within = document.getElementById('f-expiring').value;
       state.filters.sort = document.getElementById('f-sort').value;
+      syncStatusTabs();
 
       const qs = new URLSearchParams();
       if (state.filters.q.trim()) qs.set('q', state.filters.q.trim());
@@ -324,8 +362,37 @@
       try {
         const res = await apiFetch('/api/vouchers?' + qs.toString());
         const items = res.vouchers || [];
+        const counts = res.status_counts || null;
+        if (counts) {
+          const elActive = document.getElementById('tab-count-active');
+          const elClosed = document.getElementById('tab-count-closed');
+          const elAll = document.getElementById('tab-count-all');
+          if (elActive) elActive.textContent = String(counts.active ?? 0);
+          if (elClosed) elClosed.textContent = String(counts.closed ?? 0);
+          if (elAll) elAll.textContent = String(counts.all ?? 0);
+        }
         if (items.length === 0) {
-          body.innerHTML = '<p style="color:var(--muted);text-align:center;padding:24px 0;">該当する優待券・ポイントはありません。<br><a href="#new" class="btn btn-primary" style="margin-top:12px;">新しく登録する</a></p>';
+          if (state.filters.status === 'active' && counts && counts.closed > 0) {
+            body.innerHTML = `<div style="color:var(--muted);text-align:center;padding:24px 0;">
+              <p style="margin:0 0 12px;">利用可能な優待券・ポイントはありません。<br>利用完了済みの優待券が <strong>${counts.closed}件</strong> あります。</p>
+              <div class="btn-group" style="justify-content:center;">
+                <button type="button" id="btn-empty-show-closed" class="btn btn-secondary">✓ 利用完了を見る</button>
+                <a href="#new" class="btn btn-primary">新しく登録する</a>
+              </div>
+            </div>`;
+            const btnShowClosed = document.getElementById('btn-empty-show-closed');
+            if (btnShowClosed) {
+              btnShowClosed.addEventListener('click', () => {
+                document.getElementById('f-status').value = 'closed';
+                document.getElementById('f-expiring').value = '';
+                reload();
+              });
+            }
+          } else if (state.filters.status === 'closed') {
+            body.innerHTML = '<p style="color:var(--muted);text-align:center;padding:24px 0;">利用完了済みの優待券・ポイントはまだありません。</p>';
+          } else {
+            body.innerHTML = '<p style="color:var(--muted);text-align:center;padding:24px 0;">該当する優待券・ポイントはありません。<br><a href="#new" class="btn btn-primary" style="margin-top:12px;">新しく登録する</a></p>';
+          }
           return;
         }
         body.innerHTML = '<div class="voucher-grid">' + items.map((v) => {
@@ -336,23 +403,24 @@
             expBadge = `<span class="badge badge-expiring">${txt}</span>`;
           }
           const expLine = v.expires_at ? `有効期限: ${esc(v.expires_at)}` : '有効期限: 無期限';
+          const isDone = v.status === 'closed';
           return `
-            <div class="card voucher-card" data-voucher-id="${v.id}">
+            <div class="card voucher-card${isDone ? ' voucher-card-done' : ''}" data-voucher-id="${v.id}">
               <div class="card-header">
                 <div>
                   <div class="voucher-issuer">${esc(v.issuer)}${v.category_name ? ' ・ ' + esc(v.category_name) : ''}</div>
                   <div class="voucher-title">${esc(v.title)}</div>
                 </div>
                 <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-                  <span class="badge badge-${esc(v.status)}">${esc(v.status_label)}</span>
+                  ${voucherBadgeHtml(v)}
                   ${expBadge}
                 </div>
               </div>
-              <div class="voucher-balance">${fmtNum(v.remaining_amount)}<small> / ${fmtNum(v.initial_amount)} ${esc(v.unit)}</small></div>
+              <div class="voucher-balance${isDone ? ' voucher-balance-done' : ''}">${fmtNum(v.remaining_amount)}<small> / ${fmtNum(v.initial_amount)} ${esc(v.unit)}</small></div>
               <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
               <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;color:var(--muted);">
                 <span>${expLine}</span>
-                ${v.code ? `<a href="#present/${v.id}" class="btn btn-sm btn-secondary present-link">店頭提示</a>` : ''}
+                ${v.code && !isDone ? `<a href="#present/${v.id}" class="btn btn-sm btn-secondary present-link">店頭提示</a>` : ''}
               </div>
             </div>
           `;
@@ -368,6 +436,17 @@
         body.innerHTML = `<div class="banner banner-danger">${esc(err.message)}</div>`;
       }
     };
+
+    document.querySelectorAll('[data-status-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextStatus = btn.getAttribute('data-status-tab');
+        document.getElementById('f-status').value = nextStatus;
+        if (nextStatus === 'closed') {
+          document.getElementById('f-expiring').value = '';
+        }
+        reload();
+      });
+    });
 
     ['f-status', 'f-category', 'f-expiring', 'f-sort'].forEach((id) => {
       document.getElementById(id).addEventListener('change', reload);
@@ -795,6 +874,15 @@
     const logs = data.usage_logs || [];
     const imgs = data.images || [];
     const canUse = !v.deleted_at && !v.closed_at && v.remaining_amount > 0;
+    const isClosed = v.status === 'closed';
+    const isDeleted = v.status === 'deleted';
+    const statusBanner = isClosed
+      ? (v.close_reason === 'abandoned'
+          ? '<div class="banner banner-done-muted"><span>この優待券は「放棄」として利用完了になっています。利用履歴は下に保持されています。</span></div>'
+          : '<div class="banner banner-done"><span>✓ 利用完了 — この優待券は利用完了しています。利用履歴は下に保持されています（削除されていません）。</span></div>')
+      : (isDeleted
+          ? '<div class="banner banner-danger"><span>この優待券は削除済みです（論理削除・履歴のみ保持）。</span></div>'
+          : '');
 
     main.innerHTML = `
       <div class="card">
@@ -803,22 +891,24 @@
             <div class="voucher-issuer">${esc(v.issuer)}${v.category_name ? ' ・ ' + esc(v.category_name) : ''}</div>
             <h2 style="margin:2px 0;">${esc(v.title)}</h2>
           </div>
-          <span class="badge badge-${esc(v.status)}">${esc(v.status_label)}</span>
+          ${voucherBadgeHtml(v)}
         </div>
 
-        <div class="voucher-balance" style="margin:8px 0 12px;">
+        ${statusBanner}
+
+        <div class="voucher-balance${isClosed ? ' voucher-balance-done' : ''}" style="margin:8px 0 12px;">
           ${fmtNum(v.remaining_amount)} <small>/ ${fmtNum(v.initial_amount)} ${esc(v.unit)}</small>
         </div>
 
         <div class="btn-group" style="margin-bottom:14px;">
-          ${v.code ? `<a href="#present/${v.id}" class="btn btn-primary">店頭提示画面を開く</a>` : ''}
+          ${v.code && !isClosed && !isDeleted ? `<a href="#present/${v.id}" class="btn btn-primary">店頭提示画面を開く</a>` : ''}
           ${canUse && v.kind === 'ticket' ? `<button id="btn-one-tap" class="btn btn-primary">1${esc(v.unit)}使う</button>` : ''}
           ${canUse ? `<button id="btn-toggle-use" class="btn btn-secondary">利用を登録</button>` : ''}
           ${!v.deleted_at && !v.closed_at ? `<button id="btn-toggle-adjust" class="btn btn-secondary">残高補正</button>` : ''}
-          <a href="#edit/${v.id}" class="btn btn-secondary">編集</a>
-          ${!v.deleted_at && !v.closed_at && v.remaining_amount > 0 ? `<button id="btn-close-used" class="btn btn-secondary">使用済みにする</button><button id="btn-close-abandon" class="btn btn-warn">放棄にする</button>` : ''}
-          ${!v.deleted_at && v.closed_at ? `<button id="btn-reopen" class="btn btn-secondary">利用終了を解除</button>` : ''}
-          ${!v.deleted_at ? `<button id="btn-delete" class="btn btn-danger">削除</button>` : ''}
+          ${!v.deleted_at ? `<a href="#edit/${v.id}" class="btn btn-secondary">編集</a>` : ''}
+          ${!v.deleted_at && !v.closed_at && v.remaining_amount > 0 ? `<button id="btn-close-used" class="btn btn-secondary">利用完了にする</button><button id="btn-close-abandon" class="btn btn-warn">放棄にする</button>` : ''}
+          ${!v.deleted_at && v.closed_at ? `<button id="btn-reopen" class="btn btn-secondary">利用完了を解除</button>` : ''}
+          ${!v.deleted_at ? `<button id="btn-delete" class="btn ${isClosed ? 'btn-danger-outline' : 'btn-danger'}">削除</button>` : ''}
         </div>
 
         <div id="use-panel" class="card hidden" style="background:#f9fafb;">
@@ -830,9 +920,13 @@
                 <input id="use-amount" type="number" min="1" max="${v.remaining_amount}" step="1" required value="${v.kind === 'ticket' ? 1 : ''}">
               </div>
               <div class="field">
-                <label for="use-note">利用店舗・メモ</label>
-                <input id="use-note" placeholder="任意">
+                <label for="use-date">利用日</label>
+                <input id="use-date" type="date" value="${todayDateStr()}">
               </div>
+            </div>
+            <div class="field">
+              <label for="use-note">利用店舗・メモ</label>
+              <input id="use-note" placeholder="任意">
             </div>
             <div class="btn-group">
               <button type="submit" class="btn btn-primary">登録する</button>
@@ -897,8 +991,9 @@
     if (oneTap) {
       oneTap.addEventListener('click', async () => {
         try {
-          await apiFetch(`/api/vouchers/${id}/usage`, { method: 'POST', body: JSON.stringify({ entry_type: 'use', amount: 1, note: 'ワンタップ利用' }) });
-          showToast(`1${v.unit}利用しました`);
+          const res = await apiFetch(`/api/vouchers/${id}/usage`, { method: 'POST', body: JSON.stringify({ entry_type: 'use', amount: 1, note: 'ワンタップ利用' }) });
+          const doneMsg = res.voucher && res.voucher.status === 'closed' ? '（利用完了になりました）' : '';
+          showToast(`1${v.unit}利用しました${doneMsg}`);
           await renderDetailView(id);
         } catch (err) { alert(err.message); }
       });
@@ -922,15 +1017,21 @@
       useForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         try {
-          await apiFetch(`/api/vouchers/${id}/usage`, {
+          const payload = {
+            entry_type: 'use',
+            amount: parseInt(document.getElementById('use-amount').value, 10),
+            note: document.getElementById('use-note').value.trim()
+          };
+          const usedDate = document.getElementById('use-date').value;
+          if (usedDate) {
+            payload.used_at = usedDate;
+          }
+          const res = await apiFetch(`/api/vouchers/${id}/usage`, {
             method: 'POST',
-            body: JSON.stringify({
-              entry_type: 'use',
-              amount: parseInt(document.getElementById('use-amount').value, 10),
-              note: document.getElementById('use-note').value.trim()
-            })
+            body: JSON.stringify(payload)
           });
-          showToast('利用を登録しました');
+          const doneMsg = res.voucher && res.voucher.status === 'closed' ? '（利用完了になりました）' : '';
+          showToast(`利用を登録しました${doneMsg}`);
           await renderDetailView(id);
         } catch (err) { alert(err.message); }
       });
@@ -970,10 +1071,10 @@
     const closeUsed = document.getElementById('btn-close-used');
     if (closeUsed) {
       closeUsed.addEventListener('click', async () => {
-        if (!confirm('残高がある状態で「使用済み」として終了しますか？')) return;
+        if (!confirm('残高がある状態で「利用完了」にしますか？（履歴は保持され、後から解除できます）')) return;
         try {
           await apiFetch(`/api/vouchers/${id}/close`, { method: 'POST', body: JSON.stringify({ reason: 'manually_used' }) });
-          showToast('使用済みにしました');
+          showToast('利用完了にしました');
           await renderDetailView(id);
         } catch (err) { alert(err.message); }
       });
@@ -982,7 +1083,7 @@
     const closeAbandon = document.getElementById('btn-close-abandon');
     if (closeAbandon) {
       closeAbandon.addEventListener('click', async () => {
-        if (!confirm('この券を「放棄」として終了しますか？')) return;
+        if (!confirm('この券を「放棄」として利用完了にしますか？')) return;
         try {
           await apiFetch(`/api/vouchers/${id}/close`, { method: 'POST', body: JSON.stringify({ reason: 'abandoned' }) });
           showToast('放棄にしました');
@@ -996,7 +1097,7 @@
       reopen.addEventListener('click', async () => {
         try {
           await apiFetch(`/api/vouchers/${id}/reopen`, { method: 'POST', body: '{}' });
-          showToast('利用終了を解除しました');
+          showToast('利用完了を解除しました');
           await renderDetailView(id);
         } catch (err) { alert(err.message); }
       });
@@ -1005,7 +1106,7 @@
     const del = document.getElementById('btn-delete');
     if (del) {
       del.addEventListener('click', async () => {
-        if (!confirm('この優待券を削除しますか？（論理削除として履歴は保護されます）')) return;
+        if (!confirm('この優待券を削除しますか？（誤登録の取り消し用です。利用完了として履歴を残す場合は削除不要です。論理削除として履歴自体は保護されます）')) return;
         try {
           await apiFetch(`/api/vouchers/${id}`, { method: 'DELETE' });
           showToast('削除しました');
@@ -1045,8 +1146,9 @@
       if (useOne) {
         useOne.addEventListener('click', async () => {
           try {
-            await apiFetch(`/api/vouchers/${id}/usage`, { method: 'POST', body: JSON.stringify({ entry_type: 'use', amount: 1, note: '店頭提示から利用' }) });
-            showToast(`1${v.unit}利用を記録しました`);
+            const res = await apiFetch(`/api/vouchers/${id}/usage`, { method: 'POST', body: JSON.stringify({ entry_type: 'use', amount: 1, note: '店頭提示から利用' }) });
+            const doneMsg = res.voucher && res.voucher.status === 'closed' ? '（利用完了になりました）' : '';
+            showToast(`1${v.unit}利用を記録しました${doneMsg}`);
             await renderPresentView(id);
           } catch (err) { alert(err.message); }
         });

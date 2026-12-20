@@ -153,6 +153,11 @@ func TestMobileCameraAndPCPhotoUIInAppJS(t *testing.T) {
 		"文字起こし中...",
 		"ocr-elapsed-sec",
 		"ocr-progress-bar-indeterminate",
+		`data-status-tab="active"`,
+		`data-status-tab="closed"`,
+		`id="use-date"`,
+		"banner-done",
+		"利用完了",
 	}
 	for _, tok := range required {
 		if !strings.Contains(js, tok) {
